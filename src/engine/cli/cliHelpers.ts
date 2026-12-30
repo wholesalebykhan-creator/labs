@@ -179,8 +179,21 @@ export function formatPrompt(device: Device, session: CliSessionState): string {
       }
       return `${host}(config-vlan-${session.selectedVlanId ?? 1})# `;
     }
-    case 'linux':
-      return `root@${host.toLowerCase()}:~# `;
+    case 'windows_cmd': {
+      const cwd = session.cwd || (device.category === 'Server' ? 'C:\\Users\\Administrator' : 'C:\\Users\\Admin');
+      return `${cwd}> `;
+    }
+    case 'windows_ps': {
+      const cwd = session.cwd || (device.category === 'Server' ? 'C:\\Users\\Administrator' : 'C:\\Users\\Admin');
+      return `PS ${cwd}> `;
+    }
+    case 'linux': {
+      const user = device.category === 'Server' ? 'root' : 'admin';
+      const sym = user === 'root' ? '#' : '$';
+      const cwd = session.cwd || (user === 'root' ? '/root' : '/home/admin');
+      const shortCwd = cwd === '/root' || cwd === '/home/admin' ? '~' : cwd;
+      return `${user}@${host.toLowerCase()}:${shortCwd}${sym} `;
+    }
     default:
       return `${host}> `;
   }

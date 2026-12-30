@@ -267,6 +267,351 @@ function buildWifiDeadZonesTopology() {
   return t;
 }
 
+function buildWinAdTopology() {
+  const t = cloneDefault();
+  const dc = t.devices.find((d) => d.id === 'dev-win-srv');
+  if (dc) {
+    dc.services = dc.services.map((s) =>
+      s.name === 'DNS' || s.name === 'DHCP' ? { ...s, enabled: false } : s
+    );
+    dc.osProfile = {
+      ...(dc.osProfile || {}),
+      osFamily: 'windows_server',
+      domain: 'corp.local',
+      domainJoined: true,
+      isDomainController: true,
+      adOUs: ['Management', 'IT', 'Finance', 'HR', 'Sales', 'Computers', 'Servers'],
+      adUsers: [
+        { username: 'administrator', displayName: 'Domain Administrator', ou: 'IT', groups: ['Domain Admins'], enabled: true },
+        { username: 'j.smith', displayName: 'John Smith', ou: 'Finance', groups: ['Finance-Users'], enabled: true },
+        { username: 's.khan', displayName: 'Sara Khan', ou: 'IT', groups: ['IT-Admins'], enabled: true },
+      ],
+      adGroups: [
+        { name: 'Domain Admins', scope: 'Global', members: ['administrator'] },
+        { name: 'IT-Admins', scope: 'Global', members: ['s.khan'] },
+        { name: 'Finance-Users', scope: 'Domain Local', members: ['j.smith'] },
+      ],
+      dnsZones: [
+        {
+          name: 'corp.local',
+          type: 'Forward',
+          records: [
+            { type: 'A', host: '@', value: '192.168.40.11', ttl: 3600 },
+            { type: 'A', host: 'dc01', value: '192.168.40.11', ttl: 3600 },
+            { type: 'A', host: 'file', value: '192.168.40.10', ttl: 3600 },
+          ],
+        },
+      ],
+      dnsForwarders: ['8.8.8.8'],
+    };
+  }
+  const win10: Device = {
+    id: 'ad-win10-lap',
+    templateId: 'end-win10-laptop',
+    hostname: 'WIN10-LAP-01',
+    displayName: 'Windows 10 Laptop',
+    vendor: 'Generic',
+    model: 'Windows 10 Pro',
+    category: 'Laptop',
+    position: { x: 820, y: 520 },
+    powerState: 'on',
+    location: 'HQ Floor 2',
+    rackPosition: null,
+    rackHeightU: 0,
+    powerDrawWatts: 45,
+    notes: 'Open desktop → Settings → Join Domain corp.local',
+    cliPromptStyle: 'windows',
+    firmwareVersion: 'Windows 10 Pro 22H2',
+    defaultGateway: '192.168.20.1',
+    dnsServer: '192.168.40.11',
+    interfaces: [
+      mkIf('ad-lap-eth', 'Ethernet', 'ethernet', 20, 'access', 1000, 'Ethernet Adapter', '192.168.20.45', 24),
+      mkIf('ad-lap-wifi', 'Wi-Fi', 'wireless', 50, 'access', 867, 'Wi-Fi Adapter'),
+    ],
+    services: [],
+    routes: [],
+    firewallPolicies: [],
+    serialNumber: 'SN-WIN10-AD01',
+    uptimeSeconds: 3600 * 4,
+    osProfile: {
+      osFamily: 'windows',
+      domain: 'corp.local',
+      domainJoined: false,
+      workgroup: 'WORKGROUP',
+      dhcpEnabled: true,
+      networkProfile: 'Private',
+      ipv6Enabled: true,
+      winFirewallEnabled: true,
+    },
+  };
+  const acc = t.devices.find((d) => d.id === 'dev-acc-sw');
+  if (acc) {
+    acc.interfaces.push(mkIf('acc-gi6', 'Gi1/0/6', 'ethernet', 20, 'access', 1000, 'WIN10-LAP-01'));
+    t.devices.push(win10);
+    t.cables.push({
+      id: 'cbl-ad-win10',
+      sourceDeviceId: acc.id,
+      sourceInterfaceId: 'acc-gi6',
+      targetDeviceId: win10.id,
+      targetInterfaceId: 'ad-lap-eth',
+      type: 'lan',
+      label: 'Win10 Laptop',
+    });
+  }
+  return t;
+}
+
+function buildVlanLabTopology() {
+  const t = cloneDefault();
+  const acc = t.devices.find((d) => d.id === 'dev-acc-sw');
+  if (acc) {
+    const g1 = acc.interfaces.find((i) => i.id === 'acc-gi1');
+    if (g1) {
+      g1.vlanId = 1; // Misconfigured — student moves to VLAN 20
+      g1.portMode = 'access';
+    }
+    const te1 = acc.interfaces.find((i) => i.id === 'acc-te1');
+    if (te1) {
+      te1.portMode = 'access'; // Misconfigured — student sets trunk
+    }
+  }
+  return t;
+}
+
+function buildFortiGateLabTopology() {
+  const t = cloneDefault();
+  const fg = t.devices.find((d) => d.id === 'dev-fg-100f');
+  if (fg) {
+    fg.services = fg.services.map((s) =>
+      s.name === 'DHCP' || s.name === 'NAT' ? { ...s, enabled: false } : s
+    );
+    fg.firewallPolicies = [];
+  }
+  return t;
+}
+
+function buildSophosLabTopology(): {
+  devices: Device[];
+  cables: Cable[];
+  vlans: VLAN[];
+  subnets: Subnet[];
+} {
+  const sx: Device = {
+    id: 'spx-fw',
+    templateId: 'sophos-xgs-fw',
+    hostname: 'XGS-116',
+    displayName: 'Sophos XGS 116',
+    vendor: 'Sophos',
+    model: 'XGS 116',
+    category: 'Firewall',
+    position: { x: 420, y: 180 },
+    powerState: 'on',
+    location: 'HQ Perimeter',
+    rackPosition: { rackId: 'A1', startU: 38, heightU: 1 },
+    rackHeightU: 1,
+    powerDrawWatts: 34,
+    notes: 'Configure Firewall, NAT, DHCP and add an Allow rule.',
+    cliPromptStyle: 'sophos',
+    firmwareVersion: 'SFOS 20.0.1',
+    defaultGateway: '203.0.113.1',
+    interfaces: [
+      mkIf('spx-wan', 'Port2', 'wan', 1, 'routed', 1000, 'WAN Zone', '203.0.113.2', 30),
+      mkIf('spx-lan', 'Port1', 'ethernet', 20, 'routed', 1000, 'LAN Zone', '192.168.20.1', 24),
+      mkIf('spx-dmz', 'Port3', 'ethernet', 40, 'routed', 1000, 'DMZ Zone', '192.168.40.1', 24),
+    ],
+    services: buildDefaultServices(['Web GUI', 'SSH', 'SNMP', 'NTP', 'Syslog']),
+    routes: [],
+    firewallPolicies: [],
+    serialNumber: 'XGS116LAB01',
+    uptimeSeconds: 86400 * 5,
+  };
+  const dmzSrv: Device = {
+    id: 'spx-dmz-srv',
+    templateId: 'gen-linux-srv',
+    hostname: 'DMZ-WEB-01',
+    displayName: 'DMZ Web Server',
+    vendor: 'Generic',
+    model: 'Ubuntu Server 24.04',
+    category: 'Server',
+    position: { x: 640, y: 340 },
+    powerState: 'on',
+    location: 'DMZ',
+    rackPosition: { rackId: 'A1', startU: 20, heightU: 2 },
+    rackHeightU: 2,
+    powerDrawWatts: 180,
+    notes: 'Internal web server in DMZ zone.',
+    cliPromptStyle: 'linux',
+    firmwareVersion: 'Ubuntu 24.04 LTS',
+    defaultGateway: '192.168.40.1',
+    interfaces: [mkIf('spx-srv-e0', 'eth0', 'ethernet', 40, 'access', 1000, 'DMZ NIC', '192.168.40.10', 24)],
+    services: buildDefaultServices(['SSH', 'Web GUI']),
+    routes: [],
+    firewallPolicies: [],
+    serialNumber: 'SN-DMZWEB-01',
+    uptimeSeconds: 86400 * 10,
+  };
+  const pc: Device = {
+    id: 'spx-pc',
+    templateId: 'end-win10-pc',
+    hostname: 'SPX-PC-01',
+    displayName: 'Windows 10 PC',
+    vendor: 'Generic',
+    model: 'Windows 10 Desktop',
+    category: 'PC',
+    position: { x: 200, y: 340 },
+    powerState: 'on',
+    location: 'Office LAN',
+    rackPosition: null,
+    rackHeightU: 0,
+    powerDrawWatts: 110,
+    notes: 'Test ping to 192.168.40.10 after configuring Sophos XGS.',
+    cliPromptStyle: 'windows',
+    firmwareVersion: 'Windows 10 Pro 22H2',
+    defaultGateway: '192.168.20.1',
+    dnsServer: '8.8.8.8',
+    interfaces: [mkIf('spx-pc-e0', 'Ethernet', 'ethernet', 20, 'access', 1000, 'LAN NIC', '192.168.20.20', 24)],
+    services: [],
+    routes: [],
+    firewallPolicies: [],
+    serialNumber: 'SN-SPXPC-01',
+    uptimeSeconds: 3600 * 3,
+    osProfile: { osFamily: 'windows', workgroup: 'WORKGROUP', dhcpEnabled: false, networkProfile: 'Private', ipv6Enabled: true, winFirewallEnabled: true },
+  };
+  return {
+    devices: [sx, dmzSrv, pc],
+    cables: [
+      { id: 'cbl-spx-1', sourceDeviceId: sx.id, sourceInterfaceId: 'spx-lan', targetDeviceId: pc.id, targetInterfaceId: 'spx-pc-e0', type: 'lan', label: 'LAN' },
+      { id: 'cbl-spx-2', sourceDeviceId: sx.id, sourceInterfaceId: 'spx-dmz', targetDeviceId: dmzSrv.id, targetInterfaceId: 'spx-srv-e0', type: 'lan', label: 'DMZ' },
+    ],
+    vlans: DEFAULT_VLANS.filter((v) => v.id === 10 || v.id === 20 || v.id === 40),
+    subnets: DEFAULT_SUBNETS.filter((s) => s.vlanId === 10 || s.vlanId === 20 || s.vlanId === 40),
+  };
+}
+
+function buildLinuxServerLabTopology(): {
+  devices: Device[];
+  cables: Cable[];
+  vlans: VLAN[];
+  subnets: Subnet[];
+} {
+  const sw: Device = {
+    id: 'lnx-sw',
+    templateId: 'cisco-cat-2960',
+    hostname: 'SW-LAB-01',
+    displayName: 'Catalyst 2960',
+    vendor: 'Cisco',
+    model: 'Catalyst 2960-X',
+    category: 'Switch',
+    position: { x: 420, y: 260 },
+    powerState: 'on',
+    location: 'Lab Rack',
+    rackPosition: { rackId: 'A1', startU: 30, heightU: 1 },
+    rackHeightU: 1,
+    powerDrawWatts: 48,
+    notes: 'Access switch connecting Ubuntu Server and Windows 10 Laptop on VLAN 40.',
+    cliPromptStyle: 'cisco',
+    firmwareVersion: 'IOS 15.2(7)E',
+    interfaces: [
+      mkIf('lnx-sw-1', 'Gi1/0/1', 'ethernet', 40, 'access', 1000, 'Ubuntu Server'),
+      mkIf('lnx-sw-2', 'Gi1/0/2', 'ethernet', 40, 'access', 1000, 'Win10 Laptop'),
+    ],
+    services: buildDefaultServices(['SSH', 'SNMP']),
+    routes: [],
+    firewallPolicies: [],
+    serialNumber: 'SN-LNXSW-01',
+    uptimeSeconds: 86400 * 14,
+  };
+  const srv: Device = {
+    id: 'lnx-srv',
+    templateId: 'srv-ubuntu',
+    hostname: 'UBU-SRV-01',
+    displayName: 'Ubuntu Server',
+    vendor: 'Generic',
+    model: 'Ubuntu Server 24.04',
+    category: 'Server',
+    position: { x: 220, y: 380 },
+    powerState: 'on',
+    location: 'Lab Rack',
+    rackPosition: { rackId: 'A1', startU: 20, heightU: 1 },
+    rackHeightU: 1,
+    powerDrawWatts: 180,
+    notes: 'Start SSH and Apache/Web GUI, then create a user with useradd.',
+    cliPromptStyle: 'linux',
+    firmwareVersion: 'Ubuntu 24.04 LTS',
+    defaultGateway: '192.168.40.1',
+    dnsServer: '8.8.8.8',
+    interfaces: [mkIf('lnx-srv-e0', 'eth0', 'ethernet', 40, 'access', 1000, 'Primary NIC', '192.168.40.30', 24)],
+    services: buildDefaultServices(['DNS', 'NTP']),
+    routes: [],
+    firewallPolicies: [],
+    serialNumber: 'SN-UBUSRV-01',
+    uptimeSeconds: 86400 * 2,
+    osProfile: {
+      osFamily: 'linux',
+      linuxFs: {
+        '/var/www/html/index.html': '<h1>UBU-SRV-01 Apache2</h1><p>Online!</p>',
+        '/home/admin/readme.txt': 'Lab task: sudo systemctl start ssh && sudo systemctl start apache2 && sudo useradd devops',
+      },
+      linuxUsers: [
+        { username: 'root', uid: 0, groups: ['root'], home: '/root' },
+        { username: 'admin', uid: 1000, groups: ['admin', 'sudo'], home: '/home/admin' },
+      ],
+      linuxPackages: ['openssh-server', 'apache2', 'curl', 'net-tools'],
+    },
+  };
+  const win10: Device = {
+    id: 'lnx-win10',
+    templateId: 'end-win10-laptop',
+    hostname: 'WIN10-LAP-01',
+    displayName: 'Windows 10 Laptop',
+    vendor: 'Generic',
+    model: 'Windows 10 Pro',
+    category: 'Laptop',
+    position: { x: 620, y: 380 },
+    powerState: 'on',
+    location: 'Lab Desk',
+    rackPosition: null,
+    rackHeightU: 0,
+    powerDrawWatts: 45,
+    notes: 'Ping 192.168.40.30 to verify connectivity to Ubuntu Server.',
+    cliPromptStyle: 'windows',
+    firmwareVersion: 'Windows 10 Pro 22H2',
+    defaultGateway: '192.168.40.1',
+    dnsServer: '8.8.8.8',
+    interfaces: [mkIf('lnx-w10-e0', 'Ethernet', 'ethernet', 40, 'access', 1000, 'Ethernet', '192.168.40.50', 24)],
+    services: [],
+    routes: [],
+    firewallPolicies: [],
+    serialNumber: 'SN-LNXW10-01',
+    uptimeSeconds: 3600,
+    osProfile: { osFamily: 'windows', workgroup: 'WORKGROUP', dhcpEnabled: false, networkProfile: 'Private', ipv6Enabled: true, winFirewallEnabled: true },
+  };
+  return {
+    devices: [sw, srv, win10],
+    cables: [
+      { id: 'cbl-lnx-1', sourceDeviceId: sw.id, sourceInterfaceId: 'lnx-sw-1', targetDeviceId: srv.id, targetInterfaceId: 'lnx-srv-e0', type: 'lan', label: 'Ubuntu' },
+      { id: 'cbl-lnx-2', sourceDeviceId: sw.id, sourceInterfaceId: 'lnx-sw-2', targetDeviceId: win10.id, targetInterfaceId: 'lnx-w10-e0', type: 'lan', label: 'Win10' },
+    ],
+    vlans: DEFAULT_VLANS.filter((v) => v.id === 40),
+    subnets: DEFAULT_SUBNETS.filter((s) => s.vlanId === 40),
+  };
+}
+
+function buildNetTroubleshootTopology() {
+  const t = cloneDefault();
+  const acc = t.devices.find((d) => d.id === 'dev-acc-sw');
+  if (acc) {
+    const g1 = acc.interfaces.find((i) => i.id === 'acc-gi1');
+    if (g1) g1.enabled = false;
+  }
+  const dc = t.devices.find((d) => d.id === 'dev-win-srv');
+  if (dc) {
+    const dns = dc.services.find((s) => s.name === 'DNS');
+    if (dns) dns.enabled = false;
+  }
+  return t;
+}
+
 function buildDataCentreTopology(): {
   devices: Device[];
   cables: Cable[];
@@ -673,6 +1018,283 @@ export const LAB_SCENARIOS: LabScenario[] = [
     ],
     buildTopology: buildCctvTopology,
   },
+  // === PART 3: 6 NEW ENTERPRISE IT TRAINING LABS ===
+  {
+    id: 'lab-win-ad-server',
+    title: 'Windows Server & Active Directory',
+    category: 'Corporate',
+    difficulty: 'Intermediate',
+    durationMinutes: 35,
+    points: 100,
+    description: 'Configure Windows Server 2022 as the corp.local Domain Controller with DNS, DHCP, and Active Directory, then join a Windows 10 Laptop to the domain.',
+    summary: 'Practice Windows Server Manager, AD DS, DNS, DHCP, and client domain join.',
+    objectives: [
+      {
+        id: 'ad-1',
+        title: 'Enable DNS & DHCP on DC-WIN-01',
+        description: 'Ensure both DNS and DHCP services are running on the Domain Controller.',
+        points: 30,
+        hint: 'Double-click DC-WIN-01 to open Windows Server desktop, open Services (or run Start-Service DNS; Start-Service DHCP in PowerShell).',
+        checkKey: 'dc_dns_dhcp_on',
+        targetDeviceId: 'dev-win-srv',
+        recommendedCommands: ['Get-Service', 'Start-Service DNS', 'Start-Service DHCP'],
+        guiSteps: 'Double-click DC-WIN-01 → Services → Start DNS and DHCP.',
+      },
+      {
+        id: 'ad-2',
+        title: 'Add a new AD user in corp.local',
+        description: 'Create at least one additional Active Directory user account beyond the default 3 users.',
+        points: 35,
+        hint: 'Open Server Manager → Active Directory on DC-WIN-01 and add a new user in any OU (e.g. IT or Finance).',
+        checkKey: 'dc_ad_user_added',
+        targetDeviceId: 'dev-win-srv',
+        recommendedCommands: ['Get-LocalUser', 'Get-LocalGroup', 'Get-ComputerInfo'],
+        guiSteps: 'Double-click DC-WIN-01 → Server Manager → Active Directory → Add User.',
+      },
+      {
+        id: 'ad-3',
+        title: 'Join WIN10-LAP-01 to corp.local',
+        description: 'Join the Windows 10 Laptop to the corp.local domain and confirm it can reach DC-WIN-01.',
+        points: 35,
+        hint: 'Double-click WIN10-LAP-01 → Settings → Network & Domain Join → click Join corp.local (and verify with ping 192.168.40.11).',
+        checkKey: 'win10_domain_joined',
+        targetDeviceId: 'ad-win10-lap',
+        recommendedCommands: ['ipconfig /all', 'nslookup dc01.corp.local', 'ping 192.168.40.11'],
+        guiSteps: 'Double-click WIN10-LAP-01 → Settings → Join Domain corp.local.',
+      },
+    ],
+    buildTopology: buildWinAdTopology,
+  },
+  {
+    id: 'lab-vlan-config',
+    title: 'VLAN Configuration',
+    category: 'Corporate',
+    difficulty: 'Beginner',
+    durationMinutes: 25,
+    points: 100,
+    description: 'Configure VLAN 10 and VLAN 20 on a Cisco Catalyst switch, verify trunk uplink, and test connectivity from Windows 10 clients.',
+    summary: 'Master Cisco IOS switchport access, trunk mode, and VLAN verification.',
+    objectives: [
+      {
+        id: 'vl-1',
+        title: 'Assign SW-ACC-01 Gi1/0/1 to VLAN 20 (enabled)',
+        description: 'Ensure access port Gi1/0/1 is UP and assigned to VLAN 20 for the Admin workstation.',
+        points: 35,
+        hint: 'Open SW-ACC-01 CLI: en → conf t → int gi1/0/1 → switchport mode access → switchport access vlan 20 → no shut.',
+        checkKey: 'sw_gi1_vlan20',
+        targetDeviceId: 'dev-acc-sw',
+        recommendedCommands: ['en', 'sh vlan brief', 'conf t', 'int gi1/0/1', 'sw mo acc', 'sw acc vl 20', 'no shut'],
+        guiSteps: 'Double-click SW-ACC-01 → Port Status → set Gi1/0/1 Mode=access, VLAN=20, Enabled.',
+      },
+      {
+        id: 'vl-2',
+        title: 'Configure Te1/1/1 as a Trunk port',
+        description: 'Ensure switch uplink Te1/1/1 is enabled in trunk mode carrying VLANs 10 and 20.',
+        points: 35,
+        hint: 'On SW-ACC-01 CLI: int te1/1/1 → switchport mode trunk → no shut.',
+        checkKey: 'sw_te1_trunk',
+        targetDeviceId: 'dev-acc-sw',
+        recommendedCommands: ['sh int status', 'conf t', 'int te1/1/1', 'sw mo tr', 'no shut'],
+        guiSteps: 'Double-click SW-ACC-01 → Port Status → set Te1/1/1 Mode=trunk.',
+      },
+      {
+        id: 'vl-3',
+        title: 'Verify Admin PC reaches VLAN 20 gateway',
+        description: 'Confirm PC-ADMIN-01 can ping 192.168.20.1 across the configured VLAN.',
+        points: 30,
+        hint: 'Double-click PC-ADMIN-01 → Command Prompt → run ping 192.168.20.1.',
+        checkKey: 'admin_gw_ok',
+        targetDeviceId: 'dev-admin-pc',
+        recommendedCommands: ['ipconfig /all', 'ping 192.168.20.1', 'arp -a'],
+        guiSteps: 'Open PC-ADMIN-01 → CMD → ping 192.168.20.1.',
+      },
+    ],
+    buildTopology: buildVlanLabTopology,
+  },
+  {
+    id: 'lab-fortigate-ngfw',
+    title: 'FortiGate Firewall',
+    category: 'Security',
+    difficulty: 'Intermediate',
+    durationMinutes: 30,
+    points: 100,
+    description: 'Configure FortiGate 100F with DHCP, NAT, Firewall inspection, and an explicit LAN-to-WAN allow policy, then verify outbound connectivity.',
+    summary: 'Hands-on FortiGate CLI and WebAdmin GUI configuration.',
+    objectives: [
+      {
+        id: 'fg-1',
+        title: 'Enable DHCP, NAT & Firewall on FGT-100F',
+        description: 'Start DHCP, NAT, and stateful Firewall services on FGT-100F.',
+        points: 35,
+        hint: 'Select FGT-100F → Services (or FortiGate WebAdmin GUI) → turn ON DHCP, NAT, and Firewall.',
+        checkKey: 'fg_core_services_on',
+        targetDeviceId: 'dev-fg-100f',
+        recommendedCommands: ['get system status', 'sh sys int', 'sh firewall policy'],
+        guiSteps: 'Open FGT-100F in Browser → Network/System → verify DHCP, NAT, Firewall enabled.',
+      },
+      {
+        id: 'fg-2',
+        title: 'Create an enabled Allow Firewall Policy',
+        description: 'Add at least one enabled policy allowing traffic on FGT-100F.',
+        points: 35,
+        hint: 'Open FGT-100F WebAdmin → Policy & Objects → Firewall Policy → Create New (Action: Allow, NAT: On).',
+        checkKey: 'fg_has_allow_policy',
+        targetDeviceId: 'dev-fg-100f',
+        recommendedCommands: ['sh firewall policy', 'get router info routing-table all'],
+        guiSteps: 'Open Browser → FGT-100F → Policy & Objects → Firewall Policy → Create Allow rule.',
+      },
+      {
+        id: 'fg-3',
+        title: 'Verify Admin PC reaches 8.8.8.8',
+        description: 'Confirm traffic routes out of FortiGate WAN to 8.8.8.8.',
+        points: 30,
+        hint: 'Open PC-ADMIN-01 → Command Prompt → ping 8.8.8.8 and tracert 8.8.8.8.',
+        checkKey: 'admin_to_inet_ok',
+        targetDeviceId: 'dev-admin-pc',
+        recommendedCommands: ['ping 8.8.8.8', 'tracert 8.8.8.8'],
+        guiSteps: 'Open PC-ADMIN-01 → CMD → ping 8.8.8.8.',
+      },
+    ],
+    buildTopology: buildFortiGateLabTopology,
+  },
+  {
+    id: 'lab-sophos-xgs',
+    title: 'Sophos XGS Firewall',
+    category: 'Security',
+    difficulty: 'Intermediate',
+    durationMinutes: 30,
+    points: 100,
+    description: 'Bring a Sophos XGS 116 firewall online with LAN/WAN/DMZ zones, enable DHCP & Firewall services, and verify client reachability to the server.',
+    summary: 'Practice Sophos XGS WebAdmin GUI and restricted diagnostic console.',
+    objectives: [
+      {
+        id: 'sx-1',
+        title: 'Enable Firewall, NAT & DHCP on XGS-116',
+        description: 'Turn on core protection and DHCP services on the Sophos XGS appliance.',
+        points: 35,
+        hint: 'Select XGS-116 → Services (or open Sophos WebAdmin GUI) and enable Firewall, NAT, and DHCP.',
+        checkKey: 'sophos_services_on',
+        targetDeviceId: 'spx-fw',
+        recommendedCommands: ['system status', 'interface status', 'service status'],
+        guiSteps: 'Open Browser → XGS-116 WebAdmin → toggle Firewall, NAT, DHCP ON.',
+      },
+      {
+        id: 'sx-2',
+        title: 'Add an Allow Firewall Rule on XGS-116',
+        description: 'Create an active LAN-to-WAN or LAN-to-DMZ allow rule in Sophos WebAdmin.',
+        points: 35,
+        hint: 'Open XGS-116 in Browser → Rules & Policies → Add Firewall Rule (Allow).',
+        checkKey: 'sophos_allow_rule',
+        targetDeviceId: 'spx-fw',
+        recommendedCommands: ['routing information', 'vpn status'],
+        guiSteps: 'Open Browser → XGS-116 → Rules & Policies → Create Allow Rule.',
+      },
+      {
+        id: 'sx-3',
+        title: 'Verify Windows 10 PC reaches DMZ Web Server',
+        description: 'Confirm SPX-PC-01 can reach 192.168.40.10 through XGS-116.',
+        points: 30,
+        hint: 'Double-click SPX-PC-01 → Command Prompt → ping 192.168.40.10.',
+        checkKey: 'sophos_pc_to_dmz',
+        targetDeviceId: 'spx-pc',
+        recommendedCommands: ['ipconfig /all', 'ping 192.168.40.10', 'tracert 192.168.40.10'],
+        guiSteps: 'Double-click SPX-PC-01 → CMD → ping 192.168.40.10.',
+      },
+    ],
+    buildTopology: buildSophosLabTopology,
+  },
+  {
+    id: 'lab-linux-server',
+    title: 'Linux Server Administration',
+    category: 'Data Centre',
+    difficulty: 'Beginner',
+    durationMinutes: 25,
+    points: 100,
+    description: 'Administer an Ubuntu 24.04 Server: inspect interfaces, start SSH and Apache/Nginx web server, create a local user, and verify connectivity from a Windows 10 Laptop.',
+    summary: 'Hands-on Linux bash, systemctl services, useradd, and network testing.',
+    objectives: [
+      {
+        id: 'lx-1',
+        title: 'Start SSH service on UBU-SRV-01',
+        description: 'Re-enable the stopped SSH daemon so remote administration works on port 22.',
+        points: 35,
+        hint: 'Double-click UBU-SRV-01 → Terminal → run: sudo systemctl start ssh',
+        checkKey: 'ubu_ssh_on',
+        targetDeviceId: 'lnx-srv',
+        recommendedCommands: ['sudo systemctl status ssh', 'sudo systemctl start ssh', 'ss -tuln'],
+        guiSteps: 'Double-click UBU-SRV-01 → Services → start SSH.',
+      },
+      {
+        id: 'lx-2',
+        title: 'Start Apache/Web service & add a Linux user',
+        description: 'Start the Web GUI (apache2/nginx) service and create at least one new user via useradd.',
+        points: 35,
+        hint: 'In UBU-SRV-01 Terminal: sudo systemctl start apache2 && sudo useradd devops',
+        checkKey: 'ubu_web_and_user',
+        targetDeviceId: 'lnx-srv',
+        recommendedCommands: ['sudo systemctl start apache2', 'sudo useradd devops', 'ip a'],
+        guiSteps: 'Double-click UBU-SRV-01 → Users → add user; Services → enable Web GUI.',
+      },
+      {
+        id: 'lx-3',
+        title: 'Verify Windows 10 Laptop reaches UBU-SRV-01',
+        description: 'Confirm WIN10-LAP-01 can ping 192.168.40.30.',
+        points: 30,
+        hint: 'Double-click WIN10-LAP-01 → Command Prompt → ping 192.168.40.30.',
+        checkKey: 'win10_to_ubu_ok',
+        targetDeviceId: 'lnx-win10',
+        recommendedCommands: ['ipconfig /all', 'ping 192.168.40.30'],
+        guiSteps: 'Double-click WIN10-LAP-01 → CMD → ping 192.168.40.30.',
+      },
+    ],
+    buildTopology: buildLinuxServerLabTopology,
+  },
+  {
+    id: 'lab-net-troubleshooting',
+    title: 'Network Troubleshooting',
+    category: 'Troubleshooting',
+    difficulty: 'Intermediate',
+    durationMinutes: 30,
+    points: 100,
+    description: 'Users cannot reach internal servers or resolve hostnames. Use ipconfig, ping, tracert, nslookup, and switch CLI to diagnose and fix all three injected faults.',
+    summary: 'Multi-layer L1/L2/L3/DNS fault isolation and recovery.',
+    objectives: [
+      {
+        id: 'nt-1',
+        title: 'Restore SW-ACC-01 port Gi1/0/1',
+        description: 'PC-ADMIN-01 has no link because its switch port is administratively down.',
+        points: 30,
+        hint: 'Check SW-ACC-01 with "sh int status" → enable Gi1/0/1 with "no shut".',
+        checkKey: 'acc_gi1_up',
+        targetDeviceId: 'dev-acc-sw',
+        recommendedCommands: ['en', 'sh int status', 'conf t', 'int gi1/0/1', 'no shut'],
+        guiSteps: 'Select SW-ACC-01 → Interfaces → turn Gi1/0/1 ON.',
+      },
+      {
+        id: 'nt-2',
+        title: 'Restore DNS service on DC-WIN-01',
+        description: 'nslookup fails because the DNS Server service is stopped.',
+        points: 35,
+        hint: 'Open DC-WIN-01 → Services → start DNS (or PowerShell: Start-Service DNS).',
+        checkKey: 'dc_dns_on',
+        targetDeviceId: 'dev-win-srv',
+        recommendedCommands: ['Get-Service', 'Start-Service DNS'],
+        guiSteps: 'Double-click DC-WIN-01 → Services → Start DNS.',
+      },
+      {
+        id: 'nt-3',
+        title: 'Verify Admin PC reaches File Server & DNS',
+        description: 'Confirm PC-ADMIN-01 can ping 192.168.40.10 after repairing link and DNS.',
+        points: 35,
+        hint: 'Open PC-ADMIN-01 → CMD → ipconfig /all → ping 192.168.40.10 → nslookup file.corp.local.',
+        checkKey: 'admin_to_file_ok',
+        targetDeviceId: 'dev-admin-pc',
+        recommendedCommands: ['ipconfig /all', 'ping 192.168.40.10', 'nslookup file.corp.local', 'tracert 192.168.40.10'],
+        guiSteps: 'Double-click PC-ADMIN-01 → CMD → ping 192.168.40.10.',
+      },
+    ],
+    buildTopology: buildNetTroubleshootTopology,
+  },
 ];
 
 function hasService(devices: Device[], id: string, name: string): boolean {
@@ -793,6 +1415,59 @@ export function checkLabObjective(
       );
     case 'cam_to_nvr_ok':
       return canPing(devices, cables, 'dev-cctv', '192.168.70.10');
+    // Part 3 new lab validation keys
+    case 'dc_dns_dhcp_on':
+      return hasService(devices, 'dev-win-srv', 'DNS') && hasService(devices, 'dev-win-srv', 'DHCP');
+    case 'dc_ad_user_added': {
+      const dc = devices.find((d) => d.id === 'dev-win-srv');
+      return Boolean(dc && (dc.osProfile?.adUsers?.length || 0) >= 4);
+    }
+    case 'win10_domain_joined': {
+      const lap = devices.find((d) => d.id === 'ad-win10-lap');
+      return Boolean(lap?.osProfile?.domainJoined && canPing(devices, cables, 'ad-win10-lap', '192.168.40.11'));
+    }
+    case 'sw_gi1_vlan20': {
+      const p = devices.find((d) => d.id === 'dev-acc-sw')?.interfaces.find((i) => i.id === 'acc-gi1');
+      return Boolean(p && p.enabled && p.portMode === 'access' && p.vlanId === 20);
+    }
+    case 'sw_te1_trunk': {
+      const p = devices.find((d) => d.id === 'dev-acc-sw')?.interfaces.find((i) => i.id === 'acc-te1');
+      return Boolean(p && p.enabled && p.portMode === 'trunk');
+    }
+    case 'admin_gw_ok':
+      return canPing(devices, cables, 'dev-admin-pc', '192.168.20.1');
+    case 'fg_core_services_on':
+      return (
+        hasService(devices, 'dev-fg-100f', 'DHCP') &&
+        hasService(devices, 'dev-fg-100f', 'NAT') &&
+        hasService(devices, 'dev-fg-100f', 'Firewall')
+      );
+    case 'fg_has_allow_policy': {
+      const fg = devices.find((d) => d.id === 'dev-fg-100f');
+      return Boolean(fg && fg.firewallPolicies.some((p) => p.enabled && p.action === 'allow'));
+    }
+    case 'sophos_services_on':
+      return (
+        hasService(devices, 'spx-fw', 'Firewall') &&
+        hasService(devices, 'spx-fw', 'NAT') &&
+        hasService(devices, 'spx-fw', 'DHCP')
+      );
+    case 'sophos_allow_rule': {
+      const sx = devices.find((d) => d.id === 'spx-fw');
+      return Boolean(sx && sx.firewallPolicies.some((p) => p.enabled && p.action === 'allow'));
+    }
+    case 'sophos_pc_to_dmz':
+      return canPing(devices, cables, 'spx-pc', '192.168.40.10');
+    case 'ubu_ssh_on':
+      return hasService(devices, 'lnx-srv', 'SSH');
+    case 'ubu_web_and_user': {
+      const srv = devices.find((d) => d.id === 'lnx-srv');
+      return Boolean(srv && hasService(devices, 'lnx-srv', 'Web GUI') && (srv.osProfile?.linuxUsers?.length || 0) >= 3);
+    }
+    case 'win10_to_ubu_ok':
+      return canPing(devices, cables, 'lnx-win10', '192.168.40.30');
+    case 'acc_gi1_up':
+      return Boolean(devices.find((d) => d.id === 'dev-acc-sw')?.interfaces.find((i) => i.id === 'acc-gi1')?.enabled);
     default:
       return false;
   }

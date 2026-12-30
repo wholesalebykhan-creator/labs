@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   Lock,
   Network,
+  Pencil,
   Plus,
   Power,
   RotateCw,
@@ -29,7 +30,8 @@ import {
 import { evaluateCableStatus, getCableForInterface } from '../../engine/topologyEngine';
 import { getEffectiveRoutes } from '../../engine/routingEngine';
 import { exportProjectJson } from '../../engine/persistenceEngine';
-import type { Device, FirewallPolicy, VpnTunnelConfig } from '../../types/network';
+import { cidrToMask, getNetworkAddress, isValidIPv4 } from '../../engine/ipUtils';
+import type { Device, DhcpServerConfig, FirewallPolicy, NetworkInterface, VpnTunnelConfig } from '../../types/network';
 
 type FgSection =
   | 'dashboard'
@@ -61,6 +63,9 @@ export function FortiGateGui({ device }: { device: Device }) {
     project,
     events,
     updateInterface,
+    addVirtualInterface,
+    deleteVirtualInterface,
+    addVlan,
     toggleService,
     addRoute,
     deleteRoute,
@@ -69,6 +74,7 @@ export function FortiGateGui({ device }: { device: Device }) {
     deleteFirewallPolicy,
     duplicateFirewallPolicy,
     reorderFirewallPolicy,
+    upsertFirewallAddress,
     updateSecurityProfile,
     saveVpnTunnel,
     deleteVpnTunnel,
@@ -100,6 +106,45 @@ export function FortiGateGui({ device }: { device: Device }) {
   const [rtDest, setRtDest] = useState('10.50.0.0/24');
   const [rtNext, setRtNext] = useState('203.0.113.1');
   const [rtIface, setRtIface] = useState('wan1');
+
+  // VLAN interface form
+  const [vlanFormOpen, setVlanFormOpen] = useState(false);
+  const [newVlanName, setNewVlanName] = useState('vlan80');
+  const [newVlanId, setNewVlanId] = useState('80');
+  const [newVlanIp, setNewVlanIp] = useState('192.168.80.1');
+  const [newVlanCidr, setNewVlanCidr] = useState('24');
+  const [newVlanParent, setNewVlanParent] = useState(
+    device.interfaces.find((i) => i.type !== 'power' && i.type !== 'virtual' && i.type !== 'wan')?.name || 'x1'
+  );
+  const [newVlanDesc, setNewVlanDesc] = useState('Guest / New VLAN');
+
+  // DHCP server scope form
+  const [dhcpFormOpen, setDhcpFormOpen] = useState(false);
+  const [dhcpIface, setDhcpIface] = useState(
+    device.interfaces.find((i) => i.type === 'virtual')?.name || device.interfaces.find((i) => i.type !== 'power')?.name || 'vlan20'
+  );
+  const [dhcpVlanId, setDhcpVlanId] = useState('80');
+  const [dhcpGateway, setDhcpGateway] = useState('192.168.80.1');
+  const [dhcpNetmask, setDhcpNetmask] = useState('255.255.255.0');
+  const [dhcpStart, setDhcpStart] = useState('192.168.80.10');
+  const [dhcpEnd, setDhcpEnd] = useState('192.168.80.100');
+  const [dhcpDns, setDhcpDns] = useState(device.dnsServer || '8.8.8.8');
+  const [dhcpLease, setDhcpLease] = useState('24');
+
+  // Edit interface IP form
+  const [editingIfaceId, setEditingIfaceId] = useState<string | null>(null);
+  const [editIp, setEditIp] = useState('');
+  const [editCidr, setEditCidr] = useState('24');
+  const [editRole, setEditRole] = useState<'WAN' | 'LAN' | 'DMZ' | 'MGMT' | 'Undefined'>('LAN');
+  const [editVlanId, setEditVlanId] = useState('1');
+  const [editAlias, setEditAlias] = useState('');
+  const [editAllowAccess, setEditAllowAccess] = useState<string[]>(['ping', 'https', 'ssh']);
+
+  // Address object form
+  const [addrFormOpen, setAddrFormOpen] = useState(false);
+  const [addrName, setAddrName] = useState('VLAN80-Subnet');
+  const [addrType, setAddrType] = useState<'subnet' | 'host' | 'fqdn'>('subnet');
+  const [addrValue, setAddrValue] = useState('192.168.80.0/24');
 
   // VPN form
   const [vpnName, setVpnName] = useState('Branch-IPsec-02');
@@ -170,6 +215,163 @@ export function FortiGateGui({ device }: { device: Device }) {
       txBytes: 0,
     };
     saveVpnTunnel(device.id, t);
+  };
+
+  const handleCreateVlan = () => {
+    const vid = Number(newVlanId);
+    const cidr = Math.min(30, Math.max(8, Number(newVlanCidr) || 24));
+    const name = newVlanName.trim() || `vlan${vid}`;
+    const ip = newVlanIp.trim();
+    if (!Number.isInteger(vid) || vid < 1 || vid > 4094) {
+      pushToast('VLAN ID must be between 1 and 4094', 'error');
+      return;
+    }
+    if (ip && !isValidIPv4(ip)) {
+      pushToast('Enter a valid IPv4 address for the VLAN gateway', 'error');
+      return;
+    }
+    if (device.interfaces.some((i) => i.name.toLowerCase() === name.toLowerCase())) {
+      pushToast(`Interface "${name}" already exists`, 'warning');
+      return;
+    }
+    const desc = newVlanDesc.trim() || `VLAN ${vid} (${newVlanParent})`;
+    addVirtualInterface(device.id, {
+      name,
+      alias: desc,
+      role: 'LAN',
+      allowAccess: ['ping', 'https', 'ssh'],
+      dhcpMode: 'Static',
+      type: 'virtual',
+      enabled: true,
+      ip: ip || undefined,
+      cidr: ip ? cidr : undefined,
+      vlanId: vid,
+      portMode: 'trunk',
+      speedMbps: 10000,
+      duplex: 'full',
+      description: desc,
+      isVirtual: true,
+    });
+    if (ip) {
+      addVlan({
+        id: vid,
+        name: desc,
+        subnet: `${getNetworkAddress(ip, cidr)}/${cidr}`,
+        gateway: ip,
+        description: desc,
+      });
+    }
+    // Pre-fill DHCP form for convenience
+    setDhcpIface(name);
+    setDhcpVlanId(String(vid));
+    if (ip) {
+      const octets = ip.split('.');
+      setDhcpGateway(ip);
+      setDhcpNetmask(cidrToMask(cidr));
+      setDhcpStart(`${octets[0]}.${octets[1]}.${octets[2]}.10`);
+      setDhcpEnd(`${octets[0]}.${octets[1]}.${octets[2]}.100`);
+    }
+    setVlanFormOpen(false);
+    const nextVid = vid + 10 <= 4094 ? vid + 10 : vid + 1;
+    setNewVlanName(`vlan${nextVid}`);
+    setNewVlanId(String(nextVid));
+    if (ip) {
+      const octets = ip.split('.');
+      setNewVlanIp(`${octets[0]}.${octets[1]}.${Math.min(254, Number(octets[2]) + 10)}.1`);
+    }
+  };
+
+  const handleSelectDhcpIface = (ifaceName: string) => {
+    setDhcpIface(ifaceName);
+    const matched = device.interfaces.find((i) => i.name === ifaceName);
+    if (matched) {
+      setDhcpVlanId(String(matched.vlanId));
+      if (matched.ip && isValidIPv4(matched.ip)) {
+        const octets = matched.ip.split('.');
+        setDhcpGateway(matched.ip);
+        setDhcpNetmask(cidrToMask(matched.cidr ?? 24));
+        setDhcpStart(`${octets[0]}.${octets[1]}.${octets[2]}.10`);
+        setDhcpEnd(`${octets[0]}.${octets[1]}.${octets[2]}.100`);
+      }
+    }
+  };
+
+  const handleCreateDhcpScope = () => {
+    if (!isValidIPv4(dhcpGateway) || !isValidIPv4(dhcpStart) || !isValidIPv4(dhcpEnd) || !isValidIPv4(dhcpNetmask)) {
+      pushToast('Please enter valid IPv4 addresses for Gateway, Netmask, Start IP, and End IP', 'error');
+      return;
+    }
+    const existing = device.dhcpScopes || [];
+    const numericIds = existing.map((s) => Number(s.id)).filter((n) => Number.isFinite(n));
+    const nextId = String(numericIds.length > 0 ? Math.max(...numericIds) + 1 : 1);
+    const newScope: DhcpServerConfig = {
+      id: nextId,
+      interfaceName: dhcpIface,
+      vlanId: Number(dhcpVlanId) || 1,
+      gateway: dhcpGateway.trim(),
+      netmask: dhcpNetmask.trim(),
+      rangeStart: dhcpStart.trim(),
+      rangeEnd: dhcpEnd.trim(),
+      dnsServer: dhcpDns.trim() || '8.8.8.8',
+      leaseTimeHours: Math.max(1, Number(dhcpLease) || 24),
+      enabled: true,
+    };
+    updateDevice(device.id, { dhcpScopes: [...existing, newScope] });
+    if (!device.services.some((s) => s.name === 'DHCP' && s.enabled)) {
+      toggleService(device.id, 'DHCP', true);
+    }
+    pushToast(`Added DHCP scope #${nextId} on ${dhcpIface}`, 'success');
+    setDhcpFormOpen(false);
+  };
+
+  const openEditInterface = (iface: NetworkInterface) => {
+    setEditingIfaceId(iface.id);
+    setEditIp(iface.ip || '');
+    setEditCidr(String(iface.cidr ?? 24));
+    setEditRole(iface.role || (iface.type === 'wan' ? 'WAN' : 'LAN'));
+    setEditVlanId(String(iface.vlanId));
+    setEditAlias(iface.alias || iface.description || '');
+    setEditAllowAccess(iface.allowAccess ? [...iface.allowAccess] : ['ping', 'https', 'ssh']);
+  };
+
+  const handleSaveInterface = () => {
+    if (!editingIfaceId) return;
+    const ip = editIp.trim();
+    const cidr = Math.min(32, Math.max(1, Number(editCidr) || 24));
+    const vid = Number(editVlanId);
+    if (ip && !isValidIPv4(ip)) {
+      pushToast('Enter a valid IPv4 address (e.g. 192.168.10.1)', 'error');
+      return;
+    }
+    if (!Number.isInteger(vid) || vid < 1 || vid > 4094) {
+      pushToast('VLAN ID must be between 1 and 4094', 'error');
+      return;
+    }
+    updateInterface(device.id, editingIfaceId, {
+      ip: ip || undefined,
+      cidr: ip ? cidr : undefined,
+      role: editRole,
+      vlanId: vid,
+      alias: editAlias.trim(),
+      description: editAlias.trim() || `VLAN ${vid}`,
+      allowAccess: editAllowAccess,
+    });
+    const target = device.interfaces.find((i) => i.id === editingIfaceId);
+    pushToast(`Updated ${target?.name || 'interface'} IP settings`, 'success');
+    setEditingIfaceId(null);
+  };
+
+  const handleAddAddress = () => {
+    const name = addrName.trim();
+    const value = addrValue.trim();
+    if (!name || !value) {
+      pushToast('Address name and value are required', 'error');
+      return;
+    }
+    upsertFirewallAddress(device.id, name, value, addrType);
+    setAddrFormOpen(false);
+    setAddrName('');
+    setAddrValue('');
   };
 
   const filteredLogs = events.filter((e) => {
@@ -359,55 +561,243 @@ export function FortiGateGui({ device }: { device: Device }) {
             </div>
 
             {(netTab === 'interfaces' || netTab === 'vlans') && (
-              <div className="rounded-lg border border-[#29374A] bg-[#111827] overflow-x-auto">
-                <table className="w-full text-left text-[12px] border-collapse">
-                  <thead className="bg-[#1B2638] text-[#94A3B8] text-[11px]">
-                    <tr>
-                      <th className="py-2 px-3">Interface</th>
-                      <th className="py-2 px-3">IP / Netmask</th>
-                      <th className="py-2 px-3">Role</th>
-                      <th className="py-2 px-3">VLAN</th>
-                      <th className="py-2 px-3">Link</th>
-                      <th className="py-2 px-3">Admin Status</th>
-                      <th className="py-2 px-3">Description</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#29374A]/60">
-                    {device.interfaces
-                      .filter((i) => (netTab === 'vlans' ? i.type === 'virtual' : i.type !== 'power'))
-                      .map((iface) => {
-                        const cable = getCableForInterface(project.cables, device.id, iface.id);
-                        const link = cable ? evaluateCableStatus(cable, project.devices) : null;
-                        return (
-                          <tr key={iface.id} className="hover:bg-[#1B2638]/50">
-                            <td className="py-2 px-3 font-mono font-semibold text-[#E5E7EB]">{iface.name}</td>
-                            <td className="py-2 px-3 font-mono text-[#60A5FA]">{iface.ip ? `${iface.ip}/${iface.cidr ?? 24}` : 'Unassigned'}</td>
-                            <td className="py-2 px-3 text-[#CBD5E1]">{iface.role || (iface.type === 'wan' ? 'WAN' : 'LAN')}</td>
-                            <td className="py-2 px-3 font-mono tabular-nums">{iface.vlanId}</td>
-                            <td className="py-2 px-3">
-                              <span className={link?.up ? 'text-[#22C55E]' : iface.enabled ? 'text-[#94A3B8]' : 'text-[#EF4444]'}>
-                                {!iface.enabled ? 'Down' : link?.up ? 'Up' : iface.type === 'virtual' ? 'Virtual' : 'Unplugged'}
-                              </span>
-                            </td>
-                            <td className="py-2 px-3">
-                              <button
-                                type="button"
-                                onClick={() => updateInterface(device.id, iface.id, { enabled: !iface.enabled })}
-                                className={`h-6 px-2.5 rounded text-[11px] font-medium cursor-pointer border ${
-                                  iface.enabled
-                                    ? 'bg-[#22C55E]/15 text-[#4ADE80] border-[#22C55E]/30'
-                                    : 'bg-[#EF4444]/15 text-[#F87171] border-[#EF4444]/30'
-                                }`}
-                              >
-                                {iface.enabled ? 'Enabled' : 'Disabled'}
-                              </button>
-                            </td>
-                            <td className="py-2 px-3 text-[#94A3B8]">{iface.description}</td>
-                          </tr>
-                        );
-                      })}
-                  </tbody>
-                </table>
+              <div className="space-y-3">
+                {netTab === 'vlans' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[12px] text-[#94A3B8]">
+                        Create 802.1Q VLAN sub-interfaces directly on {device.hostname}. Synced with Topology &amp; CLI.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setVlanFormOpen((v) => !v)}
+                        className="h-8 px-3 rounded bg-[#2585F5] hover:bg-[#1D72D6] text-white text-[12px] font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Create VLAN Interface
+                      </button>
+                    </div>
+                    {vlanFormOpen && (
+                      <div className="p-3.5 rounded-lg bg-[#1B2638] border border-[#2585F5]/50 grid grid-cols-2 md:grid-cols-6 gap-2.5 items-end">
+                        <label className="space-y-1">
+                          <span className="text-[10.5px] text-[#94A3B8]">Name</span>
+                          <input value={newVlanName} onChange={(e) => setNewVlanName(e.target.value)} placeholder="vlan80" className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10.5px] text-[#94A3B8]">VLAN ID</span>
+                          <input type="number" min={1} max={4094} value={newVlanId} onChange={(e) => setNewVlanId(e.target.value)} className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10.5px] text-[#94A3B8]">Parent Interface</span>
+                          <select value={newVlanParent} onChange={(e) => setNewVlanParent(e.target.value)} className="w-full h-8 px-2 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono">
+                            {device.interfaces.filter((i) => i.type !== 'power' && i.type !== 'virtual').map((i) => (
+                              <option key={i.id} value={i.name}>{i.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10.5px] text-[#94A3B8]">Gateway IP</span>
+                          <input value={newVlanIp} onChange={(e) => setNewVlanIp(e.target.value)} placeholder="192.168.80.1" className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10.5px] text-[#94A3B8]">CIDR</span>
+                          <input type="number" min={8} max={30} value={newVlanCidr} onChange={(e) => setNewVlanCidr(e.target.value)} className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                        </label>
+                        <div className="flex items-end gap-2">
+                          <label className="space-y-1 flex-1 min-w-0 hidden xl:block">
+                            <span className="text-[10.5px] text-[#94A3B8]">Alias</span>
+                            <input value={newVlanDesc} onChange={(e) => setNewVlanDesc(e.target.value)} className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px]" />
+                          </label>
+                          <button type="button" onClick={handleCreateVlan} className="h-8 px-3 rounded bg-[#22C55E] hover:bg-[#16A34A] text-[#0B1120] text-[12px] font-semibold cursor-pointer whitespace-nowrap">
+                            Save VLAN
+                          </button>
+                        </div>
+                        <label className="space-y-1 col-span-2 md:col-span-6 xl:hidden">
+                          <span className="text-[10.5px] text-[#94A3B8]">Description / Alias</span>
+                          <input value={newVlanDesc} onChange={(e) => setNewVlanDesc(e.target.value)} className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px]" />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {editingIfaceId && (() => {
+                  const target = device.interfaces.find((i) => i.id === editingIfaceId);
+                  if (!target) return null;
+                  return (
+                    <div className="p-3.5 rounded-lg bg-[#1B2638] border border-[#22C55E]/50 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-[12.5px] font-semibold text-[#E5E7EB]">
+                          Edit Interface <span className="font-mono text-[#4ADE80]">{target.name}</span>
+                        </div>
+                        <span className="text-[11px] font-mono text-[#94A3B8]">
+                          Netmask: {cidrToMask(Math.min(32, Math.max(1, Number(editCidr) || 24)))}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 items-end">
+                        <label className="space-y-1 col-span-2 md:col-span-2">
+                          <span className="text-[10.5px] text-[#94A3B8]">IPv4 Address (blank = unassigned)</span>
+                          <input
+                            value={editIp}
+                            onChange={(e) => setEditIp(e.target.value)}
+                            placeholder="192.168.10.1"
+                            className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono text-[#60A5FA]"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10.5px] text-[#94A3B8]">CIDR (/)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={32}
+                            value={editCidr}
+                            onChange={(e) => setEditCidr(e.target.value)}
+                            className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10.5px] text-[#94A3B8]">VLAN ID</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={4094}
+                            value={editVlanId}
+                            onChange={(e) => setEditVlanId(e.target.value)}
+                            className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10.5px] text-[#94A3B8]">Role</span>
+                          <select
+                            value={editRole}
+                            onChange={(e) => setEditRole(e.target.value as typeof editRole)}
+                            className="w-full h-8 px-2 rounded bg-[#0B1120] border border-[#29374A] text-[12px]"
+                          >
+                            <option value="LAN">LAN</option>
+                            <option value="WAN">WAN</option>
+                            <option value="DMZ">DMZ</option>
+                            <option value="MGMT">MGMT</option>
+                            <option value="Undefined">Undefined</option>
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[10.5px] text-[#94A3B8]">Alias / Description</span>
+                          <input
+                            value={editAlias}
+                            onChange={(e) => setEditAlias(e.target.value)}
+                            className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px]"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[#CBD5E1]">
+                          <span className="text-[#94A3B8]">Administrative Access:</span>
+                          {(['ping', 'https', 'ssh', 'http'] as const).map((acc) => (
+                            <label key={acc} className="flex items-center gap-1 cursor-pointer uppercase font-mono text-[11px]">
+                              <input
+                                type="checkbox"
+                                checked={editAllowAccess.includes(acc)}
+                                onChange={(e) => {
+                                  setEditAllowAccess((prev) =>
+                                    e.target.checked ? [...new Set([...prev, acc])] : prev.filter((x) => x !== acc)
+                                  );
+                                }}
+                              />
+                              {acc}
+                            </label>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingIfaceId(null)}
+                            className="h-7 px-3 rounded bg-[#111827] border border-[#29374A] text-[11.5px] text-[#CBD5E1] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveInterface}
+                            className="h-7 px-3 rounded bg-[#22C55E] hover:bg-[#16A34A] text-[#0B1120] text-[11.5px] font-semibold cursor-pointer"
+                          >
+                            Save IP
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div className="rounded-lg border border-[#29374A] bg-[#111827] overflow-x-auto">
+                  <table className="w-full text-left text-[12px] border-collapse">
+                    <thead className="bg-[#1B2638] text-[#94A3B8] text-[11px]">
+                      <tr>
+                        <th className="py-2 px-3">Interface</th>
+                        <th className="py-2 px-3">IP / Netmask</th>
+                        <th className="py-2 px-3">Role</th>
+                        <th className="py-2 px-3">VLAN</th>
+                        <th className="py-2 px-3">Link</th>
+                        <th className="py-2 px-3">Admin Status</th>
+                        <th className="py-2 px-3">Description</th>
+                        <th className="py-2 px-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#29374A]/60">
+                      {device.interfaces
+                        .filter((i) => (netTab === 'vlans' ? i.type === 'virtual' : i.type !== 'power'))
+                        .map((iface) => {
+                          const cable = getCableForInterface(project.cables, device.id, iface.id);
+                          const link = cable ? evaluateCableStatus(cable, project.devices) : null;
+                          return (
+                            <tr key={iface.id} className={`hover:bg-[#1B2638]/50 ${editingIfaceId === iface.id ? 'bg-[#2585F5]/10' : ''}`}>
+                              <td className="py-2 px-3 font-mono font-semibold text-[#E5E7EB]">{iface.name}</td>
+                              <td className="py-2 px-3 font-mono text-[#60A5FA]">{iface.ip ? `${iface.ip}/${iface.cidr ?? 24}` : 'Unassigned'}</td>
+                              <td className="py-2 px-3 text-[#CBD5E1]">{iface.role || (iface.type === 'wan' ? 'WAN' : 'LAN')}</td>
+                              <td className="py-2 px-3 font-mono tabular-nums">{iface.vlanId}</td>
+                              <td className="py-2 px-3">
+                                <span className={link?.up ? 'text-[#22C55E]' : iface.enabled ? 'text-[#94A3B8]' : 'text-[#EF4444]'}>
+                                  {!iface.enabled ? 'Down' : link?.up ? 'Up' : iface.type === 'virtual' ? 'Virtual' : 'Unplugged'}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3">
+                                <button
+                                  type="button"
+                                  onClick={() => updateInterface(device.id, iface.id, { enabled: !iface.enabled })}
+                                  className={`h-6 px-2.5 rounded text-[11px] font-medium cursor-pointer border ${
+                                    iface.enabled
+                                      ? 'bg-[#22C55E]/15 text-[#4ADE80] border-[#22C55E]/30'
+                                      : 'bg-[#EF4444]/15 text-[#F87171] border-[#EF4444]/30'
+                                  }`}
+                                >
+                                  {iface.enabled ? 'Enabled' : 'Disabled'}
+                                </button>
+                              </td>
+                              <td className="py-2 px-3 text-[#94A3B8]">{iface.description}</td>
+                              <td className="py-2 px-3 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditInterface(iface)}
+                                  title="Edit IP / VLAN / Access"
+                                  className="h-6 px-2 rounded text-[11px] text-[#93C5FD] hover:bg-[#2585F5]/20 inline-flex items-center gap-1 cursor-pointer mr-1"
+                                >
+                                  <Pencil className="w-3 h-3" /> Edit IP
+                                </button>
+                                {netTab === 'vlans' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => deleteVirtualInterface(device.id, iface.id)}
+                                    title="Delete VLAN interface"
+                                    className="p-1 text-[#94A3B8] hover:text-[#EF4444] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 inline" />
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
@@ -477,41 +867,147 @@ export function FortiGateGui({ device }: { device: Device }) {
 
             {netTab === 'dhcp' && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between p-3 rounded-lg bg-[#1B2638] border border-[#29374A]">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-[#1B2638] border border-[#29374A]">
                   <div>
                     <div className="text-[13px] font-semibold">Global DHCP Server Service</div>
-                    <div className="text-[11.5px] text-[#94A3B8]">Toggling immediately updates Diagnostics, CLI, and Event Logs.</div>
+                    <div className="text-[11.5px] text-[#94A3B8]">Toggling or adding scopes immediately updates Diagnostics, CLI, and Event Logs.</div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cur = device.services.some((s) => s.name === 'DHCP' && s.enabled);
-                      toggleService(device.id, 'DHCP', !cur);
-                    }}
-                    className={`h-8 px-3.5 rounded text-[12px] font-medium cursor-pointer ${
-                      device.services.some((s) => s.name === 'DHCP' && s.enabled)
-                        ? 'bg-[#22C55E]/20 text-[#4ADE80] border border-[#22C55E]/40'
-                        : 'bg-[#EF4444]/20 text-[#FCA5A5] border border-[#EF4444]/40'
-                    }`}
-                  >
-                    {device.services.some((s) => s.name === 'DHCP' && s.enabled) ? 'DHCP Running' : 'DHCP Stopped'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDhcpFormOpen((v) => !v)}
+                      className="h-8 px-3 rounded bg-[#2585F5] hover:bg-[#1D72D6] text-white text-[12px] font-medium flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add DHCP Scope
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = device.services.some((s) => s.name === 'DHCP' && s.enabled);
+                        toggleService(device.id, 'DHCP', !cur);
+                      }}
+                      className={`h-8 px-3.5 rounded text-[12px] font-medium cursor-pointer ${
+                        device.services.some((s) => s.name === 'DHCP' && s.enabled)
+                          ? 'bg-[#22C55E]/20 text-[#4ADE80] border border-[#22C55E]/40'
+                          : 'bg-[#EF4444]/20 text-[#FCA5A5] border border-[#EF4444]/40'
+                      }`}
+                    >
+                      {device.services.some((s) => s.name === 'DHCP' && s.enabled) ? 'DHCP Running' : 'DHCP Stopped'}
+                    </button>
+                  </div>
                 </div>
-                <div className="rounded-lg border border-[#29374A] bg-[#111827] overflow-hidden">
+
+                {dhcpFormOpen && (
+                  <div className="p-3.5 rounded-lg bg-[#1B2638] border border-[#2585F5]/50 grid grid-cols-2 md:grid-cols-4 gap-2.5 items-end">
+                    <label className="space-y-1">
+                      <span className="text-[10.5px] text-[#94A3B8]">Interface</span>
+                      <select value={dhcpIface} onChange={(e) => handleSelectDhcpIface(e.target.value)} className="w-full h-8 px-2 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono">
+                        {device.interfaces.filter((i) => i.type !== 'power').map((i) => (
+                          <option key={i.id} value={i.name}>{i.name} (VLAN {i.vlanId})</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10.5px] text-[#94A3B8]">VLAN ID</span>
+                      <input type="number" min={1} max={4094} value={dhcpVlanId} onChange={(e) => setDhcpVlanId(e.target.value)} className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10.5px] text-[#94A3B8]">Default Gateway</span>
+                      <input value={dhcpGateway} onChange={(e) => setDhcpGateway(e.target.value)} placeholder="192.168.80.1" className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10.5px] text-[#94A3B8]">Netmask</span>
+                      <input value={dhcpNetmask} onChange={(e) => setDhcpNetmask(e.target.value)} placeholder="255.255.255.0" className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10.5px] text-[#94A3B8]">Start IP</span>
+                      <input value={dhcpStart} onChange={(e) => setDhcpStart(e.target.value)} placeholder="192.168.80.10" className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10.5px] text-[#94A3B8]">End IP</span>
+                      <input value={dhcpEnd} onChange={(e) => setDhcpEnd(e.target.value)} placeholder="192.168.80.100" className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10.5px] text-[#94A3B8]">DNS Server</span>
+                      <input value={dhcpDns} onChange={(e) => setDhcpDns(e.target.value)} placeholder="8.8.8.8" className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                    </label>
+                    <div className="flex items-end gap-2">
+                      <label className="space-y-1 w-20">
+                        <span className="text-[10.5px] text-[#94A3B8]">Lease (h)</span>
+                        <input type="number" min={1} value={dhcpLease} onChange={(e) => setDhcpLease(e.target.value)} className="w-full h-8 px-2 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                      </label>
+                      <button type="button" onClick={handleCreateDhcpScope} className="flex-1 h-8 px-3 rounded bg-[#22C55E] hover:bg-[#16A34A] text-[#0B1120] text-[12px] font-semibold cursor-pointer whitespace-nowrap">
+                        Save Scope
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="rounded-lg border border-[#29374A] bg-[#111827] overflow-x-auto">
                   <table className="w-full text-left text-[12px]">
                     <thead className="bg-[#1B2638] text-[#94A3B8] text-[11px]">
-                      <tr><th className="py-2 px-3">Interface</th><th className="py-2 px-3">VLAN</th><th className="py-2 px-3">Pool Range</th><th className="py-2 px-3">Gateway</th><th className="py-2 px-3">DNS</th></tr>
+                      <tr>
+                        <th className="py-2 px-3">ID</th>
+                        <th className="py-2 px-3">Interface</th>
+                        <th className="py-2 px-3">VLAN</th>
+                        <th className="py-2 px-3">Pool Range</th>
+                        <th className="py-2 px-3">Gateway</th>
+                        <th className="py-2 px-3">DNS</th>
+                        <th className="py-2 px-3">Status</th>
+                        <th className="py-2 px-3 text-right">Action</th>
+                      </tr>
                     </thead>
                     <tbody className="divide-y divide-[#29374A]/60 font-mono text-[11.5px]">
-                      {(device.dhcpScopes || []).map((sc) => (
-                        <tr key={sc.id}>
-                          <td className="py-2 px-3">{sc.interfaceName}</td>
-                          <td className="py-2 px-3">{sc.vlanId}</td>
-                          <td className="py-2 px-3">{sc.rangeStart} – {sc.rangeEnd}</td>
-                          <td className="py-2 px-3 text-[#60A5FA]">{sc.gateway}</td>
-                          <td className="py-2 px-3">{sc.dnsServer}</td>
+                      {(device.dhcpScopes || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="py-5 px-3 text-center text-[#64748B] font-sans">
+                            No DHCP scopes configured yet. Click &ldquo;Add DHCP Scope&rdquo; or use CLI <code className="text-[#93C5FD]">config system dhcp server</code>.
+                          </td>
                         </tr>
-                      ))}
+                      ) : (
+                        (device.dhcpScopes || []).map((sc) => (
+                          <tr key={sc.id} className="hover:bg-[#1B2638]/50">
+                            <td className="py-2 px-3 text-[#94A3B8]">{sc.id}</td>
+                            <td className="py-2 px-3 text-[#E5E7EB] font-semibold">{sc.interfaceName}</td>
+                            <td className="py-2 px-3">{sc.vlanId}</td>
+                            <td className="py-2 px-3">{sc.rangeStart} – {sc.rangeEnd}</td>
+                            <td className="py-2 px-3 text-[#60A5FA]">{sc.gateway}</td>
+                            <td className="py-2 px-3">{sc.dnsServer}</td>
+                            <td className="py-2 px-3 font-sans">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = (device.dhcpScopes || []).map((x) =>
+                                    x.id === sc.id ? { ...x, enabled: !x.enabled } : x
+                                  );
+                                  updateDevice(device.id, { dhcpScopes: next });
+                                }}
+                                className={`h-6 px-2.5 rounded text-[11px] font-medium cursor-pointer border ${
+                                  sc.enabled
+                                    ? 'bg-[#22C55E]/15 text-[#4ADE80] border-[#22C55E]/30'
+                                    : 'bg-[#64748B]/20 text-[#94A3B8] border-[#475569]/40'
+                                }`}
+                              >
+                                {sc.enabled ? 'Enabled' : 'Disabled'}
+                              </button>
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = (device.dhcpScopes || []).filter((x) => x.id !== sc.id);
+                                  updateDevice(device.id, { dhcpScopes: next });
+                                  pushToast(`Removed DHCP scope #${sc.id}`, 'info');
+                                }}
+                                title="Delete DHCP scope"
+                                className="p-1 text-[#94A3B8] hover:text-[#EF4444] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 inline" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -680,7 +1176,46 @@ export function FortiGateGui({ device }: { device: Device }) {
               </div>
             )}
 
-            {polTab === 'addresses' && <SimpleTable headers={['Name', 'Type', 'Value', 'Interface', 'Comment']} rows={objects.addresses.map((a) => [a.name, a.type, a.value, a.interface || 'any', a.comment || ''])} />}
+            {polTab === 'addresses' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] text-[#94A3B8]">
+                    Create reusable IP subnet, host, or FQDN address objects for firewall policies.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAddrFormOpen((v) => !v)}
+                    className="h-8 px-3 rounded bg-[#2585F5] hover:bg-[#1D72D6] text-white text-[12px] font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Address
+                  </button>
+                </div>
+                {addrFormOpen && (
+                  <div className="p-3 rounded-lg bg-[#1B2638] border border-[#2585F5]/50 flex flex-wrap items-end gap-2.5">
+                    <label className="space-y-1">
+                      <span className="text-[10.5px] text-[#94A3B8]">Name</span>
+                      <input value={addrName} onChange={(e) => setAddrName(e.target.value)} placeholder="VLAN80-Subnet" className="h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] w-44" />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10.5px] text-[#94A3B8]">Type</span>
+                      <select value={addrType} onChange={(e) => setAddrType(e.target.value as 'subnet' | 'host' | 'fqdn')} className="h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px]">
+                        <option value="subnet">Subnet (CIDR)</option>
+                        <option value="host">Single Host IP</option>
+                        <option value="fqdn">FQDN</option>
+                      </select>
+                    </label>
+                    <label className="space-y-1 flex-1 min-w-[180px]">
+                      <span className="text-[10.5px] text-[#94A3B8]">IP / Subnet / Domain</span>
+                      <input value={addrValue} onChange={(e) => setAddrValue(e.target.value)} placeholder="192.168.80.0/24" className="w-full h-8 px-2.5 rounded bg-[#0B1120] border border-[#29374A] text-[12px] font-mono" />
+                    </label>
+                    <button type="button" onClick={handleAddAddress} className="h-8 px-3.5 rounded bg-[#22C55E] hover:bg-[#16A34A] text-[#0B1120] text-[12px] font-semibold cursor-pointer">
+                      Save Address
+                    </button>
+                  </div>
+                )}
+                <SimpleTable headers={['Name', 'Type', 'Value', 'Interface', 'Comment']} rows={objects.addresses.map((a) => [a.name, a.type, a.value, a.interface || 'any', a.comment || ''])} />
+              </div>
+            )}
             {polTab === 'addrGroups' && <SimpleTable headers={['Group', 'Members', 'Comment']} rows={objects.addressGroups.map((g) => [g.name, g.members.join(', '), g.comment || ''])} />}
             {polTab === 'services' && <SimpleTable headers={['Service', 'Protocol', 'Ports', 'Category']} rows={objects.serviceObjects.map((s) => [s.name, s.protocol, s.ports, s.category])} />}
             {polTab === 'svcGroups' && <SimpleTable headers={['Group', 'Members']} rows={objects.serviceGroups.map((s) => [s.name, s.members.join(', ')])} />}

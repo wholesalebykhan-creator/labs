@@ -43,7 +43,7 @@ export function LabsView() {
               Guided Network Labs
             </h1>
             <p className="text-[13px] text-[#94A3B8] mt-1 max-w-2xl">
-              Launch 14 realistic corporate scenarios. Objectives are verified automatically against live Layer 1–3 simulation state.
+              Launch {LAB_SCENARIOS.length} realistic enterprise IT scenarios covering Windows Server AD, Linux, VLANs, FortiGate, Sophos, Wi-Fi, VoIP, and troubleshooting.
             </p>
           </div>
           <div className="flex items-center gap-3">

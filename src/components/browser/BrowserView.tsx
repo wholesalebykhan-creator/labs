@@ -8,6 +8,7 @@ import {
   HardDrive,
   Lock,
   Network,
+  Pencil,
   Plus,
   Power,
   RotateCw,
@@ -22,6 +23,8 @@ import { evaluateFirewallPolicy } from '../../engine/firewallEngine';
 import { resolveHostnameOrIp } from '../../engine/networkEngine';
 import { traceL3Path } from '../../engine/layer3Engine';
 import { getPrimaryIp } from '../../engine/topologyEngine';
+import { isValidIPv4 } from '../../engine/ipUtils';
+import { getDeviceOsLaunchMode } from '../../engine/osLaunch';
 import { DEVICE_TEMPLATES } from '../../data/deviceTemplates';
 import { FortiGateGui } from '../guis/FortiGateGui';
 import { SophosGui } from '../guis/SophosGui';
@@ -47,6 +50,8 @@ export function BrowserView() {
     incrementPolicyHit,
     recordPacket,
     logEvent,
+    openCli,
+    openOsDesktop,
   } = useNetworkStore();
 
   const defaultSource =
@@ -422,6 +427,19 @@ export function BrowserView() {
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={() => {
+              const target = project.devices.find((d) => d.id === sourceDeviceId) || defaultSource;
+              if (!target) return;
+              openCli(target.id);
+            }}
+            title="Open Command Prompt / CLI for the selected source device"
+            className="h-7 px-2.5 rounded bg-[#1B2638] hover:bg-[#2585F5] border border-[#29374A] hover:border-[#2585F5] text-[11.5px] font-mono text-[#4ADE80] hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            CMD
+          </button>
         </div>
       </div>
 
@@ -481,6 +499,25 @@ export function BrowserView() {
                       >
                         Open GUI
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => openCli(d.id)}
+                        title="Open Command Prompt / CLI Console"
+                        className="h-7 px-2 rounded bg-[#111827] hover:bg-[#22C55E]/20 border border-[#29374A] hover:border-[#22C55E]/50 text-[11.5px] font-mono text-[#4ADE80] flex items-center gap-1 cursor-pointer"
+                      >
+                        <Terminal className="w-3 h-3" />
+                        CMD
+                      </button>
+                      {(getDeviceOsLaunchMode(d) === 'windows' || getDeviceOsLaunchMode(d) === 'linux') && (
+                        <button
+                          type="button"
+                          onClick={() => openOsDesktop(d.id)}
+                          title="Open Full OS Desktop"
+                          className="h-7 px-2 rounded bg-[#111827] hover:bg-[#2585F5]/25 border border-[#29374A] text-[11px] text-[#93C5FD] cursor-pointer"
+                        >
+                          OS
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -545,6 +582,8 @@ function GenericDeviceWebConsole({ device, port }: { device: Device; port: numbe
     setDevicePower,
     rebootDevice,
     openCli,
+    openOsDesktop,
+    pushToast,
   } = useNetworkStore();
 
   const [tab, setTab] = useState<'overview' | 'interfaces' | 'services' | 'routing' | 'system'>('overview');
@@ -553,6 +592,10 @@ function GenericDeviceWebConsole({ device, port }: { device: Device; port: numbe
   const [dnsDraft, setDnsDraft] = useState(device.dnsServer || '');
   const [newDest, setNewDest] = useState('0.0.0.0/0');
   const [newHop, setNewHop] = useState('');
+  const [editingRouteId, setEditingRouteId] = useState<string | null>(null);
+  const [editRouteDest, setEditRouteDest] = useState('');
+  const [editRouteHop, setEditRouteHop] = useState('');
+  const [editRouteIf, setEditRouteIf] = useState('');
 
   useEffect(() => {
     setHostnameDraft(device.hostname);
@@ -623,13 +666,23 @@ function GenericDeviceWebConsole({ device, port }: { device: Device; port: numbe
         </nav>
 
         <div className="p-3 border-t border-[#29374A] space-y-1.5">
+          {(getDeviceOsLaunchMode(device) === 'windows' || getDeviceOsLaunchMode(device) === 'linux') && (
+            <button
+              type="button"
+              onClick={() => openOsDesktop(device.id)}
+              className="w-full h-8 px-3 rounded bg-[#2585F5] hover:bg-[#1D72D6] text-white text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Open OS Desktop
+            </button>
+          )}
           <button
             type="button"
             onClick={() => openCli(device.id)}
-            className="w-full h-8 px-3 rounded bg-[#1B2638] hover:bg-[#2585F5] border border-[#29374A] hover:border-[#2585F5] text-[#E5E7EB] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            className="w-full h-8 px-3 rounded bg-[#1B2638] hover:bg-[#22C55E]/20 border border-[#29374A] hover:border-[#22C55E]/50 text-[#4ADE80] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
           >
             <Terminal className="w-3.5 h-3.5" />
-            Open CLI Console
+            Command Prompt / CLI
           </button>
         </div>
       </aside>
@@ -680,13 +733,41 @@ function GenericDeviceWebConsole({ device, port }: { device: Device; port: numbe
                   <span className="text-[#94A3B8]">Primary IP</span>
                   <span className="font-mono text-[#60A5FA]">{getPrimaryIp(device)}</span>
                 </div>
-                <div className="flex items-center justify-between border-b border-[#29374A]/60 pb-2">
+                <div className="flex items-center justify-between gap-2 border-b border-[#29374A]/60 pb-2">
                   <span className="text-[#94A3B8]">Default Gateway</span>
-                  <span className="font-mono text-[#E5E7EB]">{device.defaultGateway || 'Not set'}</span>
+                  <input
+                    value={gwDraft}
+                    placeholder="e.g. 192.168.10.1"
+                    onChange={(e) => setGwDraft(e.target.value)}
+                    onBlur={() => {
+                      const val = gwDraft.trim();
+                      if (val && !isValidIPv4(val)) {
+                        pushToast('Invalid Default Gateway IPv4 address', 'error');
+                        setGwDraft(device.defaultGateway || '');
+                        return;
+                      }
+                      updateDevice(device.id, { defaultGateway: val || undefined });
+                    }}
+                    className="h-7 w-36 px-2 rounded bg-[#0B1120] border border-[#29374A] font-mono text-[11.5px] text-[#E5E7EB] text-right outline-none"
+                  />
                 </div>
-                <div className="flex items-center justify-between border-b border-[#29374A]/60 pb-2">
+                <div className="flex items-center justify-between gap-2 border-b border-[#29374A]/60 pb-2">
                   <span className="text-[#94A3B8]">DNS Server</span>
-                  <span className="font-mono text-[#E5E7EB]">{device.dnsServer || 'Not set'}</span>
+                  <input
+                    value={dnsDraft}
+                    placeholder="e.g. 8.8.8.8"
+                    onChange={(e) => setDnsDraft(e.target.value)}
+                    onBlur={() => {
+                      const val = dnsDraft.trim();
+                      if (val && !isValidIPv4(val)) {
+                        pushToast('Invalid DNS Server IPv4 address', 'error');
+                        setDnsDraft(device.dnsServer || '');
+                        return;
+                      }
+                      updateDevice(device.id, { dnsServer: val || undefined });
+                    }}
+                    className="h-7 w-36 px-2 rounded bg-[#0B1120] border border-[#29374A] font-mono text-[11.5px] text-[#E5E7EB] text-right outline-none"
+                  />
                 </div>
                 <div className="flex items-center justify-between border-b border-[#29374A]/60 pb-2">
                   <span className="text-[#94A3B8]">Location</span>
@@ -720,7 +801,9 @@ function GenericDeviceWebConsole({ device, port }: { device: Device; port: numbe
                       <th className="py-2 px-3">Port</th>
                       <th className="py-2 px-3">IP Address</th>
                       <th className="py-2 px-3">CIDR</th>
-                      <th className="py-2 px-3">VLAN</th>
+                      {device.category !== 'Laptop' && device.category !== 'PC' && (
+                        <th className="py-2 px-3">VLAN</th>
+                      )}
                       <th className="py-2 px-3">Mode</th>
                       <th className="py-2 px-3">Status</th>
                     </tr>
@@ -731,29 +814,54 @@ function GenericDeviceWebConsole({ device, port }: { device: Device; port: numbe
                         <td className="py-2 px-3 font-mono font-semibold text-[#E5E7EB]">{i.name}</td>
                         <td className="py-2 px-3">
                           <input
+                            key={`${i.id}-${i.ip || ''}`}
                             defaultValue={i.ip || ''}
                             placeholder="Unassigned"
                             disabled={i.type === 'power'}
                             onBlur={(e) => {
                               const val = e.target.value.trim();
+                              if (val && !isValidIPv4(val)) {
+                                pushToast(`Invalid IPv4 address for ${i.name}`, 'error');
+                                e.target.value = i.ip || '';
+                                return;
+                              }
                               updateInterface(device.id, i.id, { ip: val || undefined });
                             }}
                             className="h-7 w-32 px-2 rounded bg-[#0B1120] border border-[#29374A] font-mono text-[11.5px] text-[#60A5FA] outline-none disabled:opacity-40"
                           />
                         </td>
-                        <td className="py-2 px-3 font-mono text-[#94A3B8]">/{i.cidr ?? 24}</td>
                         <td className="py-2 px-3">
                           <input
+                            key={`${i.id}-cidr-${i.cidr ?? 24}`}
                             type="number"
-                            defaultValue={i.vlanId}
+                            min={1}
+                            max={32}
+                            defaultValue={i.cidr ?? 24}
                             disabled={i.type === 'power'}
                             onBlur={(e) => {
-                              const v = Number(e.target.value);
-                              if (v >= 1 && v <= 4094) updateInterface(device.id, i.id, { vlanId: v });
+                              const c = Number(e.target.value);
+                              if (c >= 1 && c <= 32) updateInterface(device.id, i.id, { cidr: c });
                             }}
-                            className="h-7 w-16 px-2 rounded bg-[#0B1120] border border-[#29374A] font-mono text-[11.5px] text-[#E5E7EB] outline-none disabled:opacity-40"
+                            className="h-7 w-14 px-2 rounded bg-[#0B1120] border border-[#29374A] font-mono text-[11.5px] text-[#E5E7EB] outline-none disabled:opacity-40"
                           />
                         </td>
+                        {device.category !== 'Laptop' && device.category !== 'PC' && (
+                          <td className="py-2 px-3">
+                            <input
+                              key={`${i.id}-vlan-${i.vlanId}`}
+                              type="number"
+                              min={1}
+                              max={4094}
+                              defaultValue={i.vlanId}
+                              disabled={i.type === 'power'}
+                              onBlur={(e) => {
+                                const v = Number(e.target.value);
+                                if (v >= 1 && v <= 4094) updateInterface(device.id, i.id, { vlanId: v });
+                              }}
+                              className="h-7 w-16 px-2 rounded bg-[#0B1120] border border-[#29374A] font-mono text-[11.5px] text-[#E5E7EB] outline-none disabled:opacity-40"
+                            />
+                          </td>
+                        )}
                         <td className="py-2 px-3 capitalize text-[#CBD5E1]">{i.portMode}</td>
                         <td className="py-2 px-3">
                           <button
@@ -867,22 +975,79 @@ function GenericDeviceWebConsole({ device, port }: { device: Device; port: numbe
                         </td>
                       </tr>
                     ) : (
-                      device.routes.map((r) => (
-                        <tr key={r.id}>
-                          <td className="py-2 px-3 font-mono text-[#E5E7EB]">{r.destination}</td>
-                          <td className="py-2 px-3 font-mono text-[#60A5FA]">{r.nextHop}</td>
-                          <td className="py-2 px-3 font-mono text-[#94A3B8]">{r.interfaceName}</td>
-                          <td className="py-2 px-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => deleteRoute(device.id, r.id)}
-                              className="text-[#94A3B8] hover:text-[#EF4444] cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5 inline" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))
+                      device.routes.map((r) => {
+                        const isEd = editingRouteId === r.id;
+                        return (
+                          <tr key={r.id}>
+                            <td className="py-2 px-3 font-mono text-[#E5E7EB]">
+                              {isEd ? (
+                                <input value={editRouteDest} onChange={(e) => setEditRouteDest(e.target.value)} className="h-7 px-2 rounded bg-[#0B1120] border border-[#2585F5] font-mono text-[11.5px] w-36" />
+                              ) : r.destination}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[#60A5FA]">
+                              {isEd ? (
+                                <input value={editRouteHop} onChange={(e) => setEditRouteHop(e.target.value)} className="h-7 px-2 rounded bg-[#0B1120] border border-[#2585F5] font-mono text-[11.5px] w-36" />
+                              ) : r.nextHop}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[#94A3B8]">
+                              {isEd ? (
+                                <input value={editRouteIf} onChange={(e) => setEditRouteIf(e.target.value)} className="h-7 px-2 rounded bg-[#0B1120] border border-[#2585F5] font-mono text-[11.5px] w-28 text-white" />
+                              ) : r.interfaceName}
+                            </td>
+                            <td className="py-2 px-3 text-right whitespace-nowrap space-x-2">
+                              {isEd ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!editRouteDest.trim() || !editRouteHop.trim()) return;
+                                      updateDevice(device.id, {
+                                        routes: device.routes.map((rt) =>
+                                          rt.id === r.id
+                                            ? { ...rt, destination: editRouteDest.trim(), nextHop: editRouteHop.trim(), interfaceName: editRouteIf.trim() || rt.interfaceName }
+                                            : rt
+                                        ),
+                                      });
+                                      setEditingRouteId(null);
+                                      pushToast('Route updated', 'success');
+                                    }}
+                                    className="text-[#60A5FA] hover:text-white text-[11.5px] cursor-pointer"
+                                  >
+                                    Save
+                                  </button>
+                                  <button type="button" onClick={() => setEditingRouteId(null)} className="text-[#94A3B8] hover:text-white text-[11.5px] cursor-pointer">
+                                    Cancel
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingRouteId(r.id);
+                                      setEditRouteDest(r.destination);
+                                      setEditRouteHop(r.nextHop);
+                                      setEditRouteIf(r.interfaceName);
+                                    }}
+                                    className="text-[#93C5FD] hover:text-white cursor-pointer"
+                                    title="Edit route"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5 inline" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => deleteRoute(device.id, r.id)}
+                                    className="text-[#94A3B8] hover:text-[#EF4444] cursor-pointer"
+                                    title="Delete route"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 inline" />
+                                  </button>
+                                </>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>

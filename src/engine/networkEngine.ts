@@ -62,6 +62,44 @@ export function resolveHostnameOrIp(
         }
       }
     }
+    // Check Windows Server DNS Forward Lookup Zones (A / AAAA / CNAME)
+    if (srv.osProfile?.dnsZones) {
+      const srvIp = srv.interfaces.find((i) => i.enabled && i.ip)?.ip || dnsIp;
+      for (const zone of srv.osProfile.dnsZones) {
+        if (zone.type !== 'Forward') continue;
+        const zoneName = zone.name.toLowerCase();
+        for (const rec of zone.records) {
+          const hostLower = rec.host.toLowerCase();
+          const fqdn = hostLower === '@' ? zoneName : `${hostLower}.${zoneName}`;
+          if (fqdn === lower || hostLower === lower) {
+            if (rec.type === 'CNAME') {
+              const targetRec = zone.records.find(
+                (r) =>
+                  r.type === 'A' &&
+                  (`${r.host.toLowerCase()}.${zoneName}` === rec.value.toLowerCase() ||
+                    r.host.toLowerCase() === rec.value.toLowerCase())
+              );
+              const resolvedIp = targetRec?.value || (isValidIPv4(rec.value) ? rec.value : null);
+              if (resolvedIp) {
+                return {
+                  ip: resolvedIp,
+                  device: findDeviceByIp(resolvedIp, devices)?.device,
+                  serverIp: srvIp,
+                  reason: `Resolved CNAME ${fqdn} -> ${rec.value} (${resolvedIp}) via ${srv.hostname}.`,
+                };
+              }
+            } else if (rec.type === 'A' && isValidIPv4(rec.value)) {
+              return {
+                ip: rec.value,
+                device: findDeviceByIp(rec.value, devices)?.device,
+                serverIp: srvIp,
+                reason: `Resolved A record ${fqdn} via ${srv.hostname} zone ${zone.name}.`,
+              };
+            }
+          }
+        }
+      }
+    }
   }
 
   // Match by device hostname / FQDN
@@ -331,9 +369,22 @@ export function simulateDnsLookup(
   devices: Device[],
   cables: Cable[]
 ): DnsLookupResult {
-  const dnsServer = devices.find(
-    (d) => d.powerState === 'on' && d.services.some((s) => s.name === 'DNS' && s.enabled)
-  );
+  const configuredDnsDev = sourceDevice.dnsServer
+    ? devices.find(
+        (d) =>
+          d.powerState === 'on' &&
+          d.services.some((s) => s.name === 'DNS' && s.enabled) &&
+          d.interfaces.some((i) => i.enabled && i.ip === sourceDevice.dnsServer)
+      )
+    : undefined;
+  const dnsServer =
+    configuredDnsDev ||
+    devices.find(
+      (d) => d.powerState === 'on' && d.category === 'Server' && d.services.some((s) => s.name === 'DNS' && s.enabled)
+    ) ||
+    devices.find(
+      (d) => d.powerState === 'on' && d.services.some((s) => s.name === 'DNS' && s.enabled)
+    );
   if (!dnsServer) {
     return {
       success: false,
@@ -344,7 +395,12 @@ export function simulateDnsLookup(
     };
   }
 
-  const serverIp = dnsServer.interfaces.find((i) => i.enabled && i.ip)?.ip || '0.0.0.0';
+  const serverIp =
+    (sourceDevice.dnsServer && dnsServer.interfaces.some((i) => i.enabled && i.ip === sourceDevice.dnsServer)
+      ? sourceDevice.dnsServer
+      : undefined) ||
+    dnsServer.interfaces.find((i) => i.enabled && i.ip)?.ip ||
+    '0.0.0.0';
   const reachability = traceL3Path(sourceDevice, serverIp, devices, cables);
   if (!reachability.reachable) {
     return {
@@ -356,8 +412,50 @@ export function simulateDnsLookup(
     };
   }
 
+  // Enforce firewall policies blocking DNS (UDP/53) along the path
+  const srcIp = getPrimarySourceInterface(sourceDevice)?.ip || '0.0.0.0';
+  for (const hop of reachability.hops) {
+    const hopDev = devices.find((d) => d.id === hop.deviceId);
+    if (!hopDev || hopDev.category !== 'Firewall' || hopDev.id === dnsServer.id) continue;
+    const fwEval = evaluateFirewallPolicy(hopDev, {
+      sourceIp: srcIp,
+      destinationIp: serverIp,
+      protocol: 'UDP',
+      service: 'DNS',
+      destinationPort: 53,
+    });
+    if (!fwEval.allowed) {
+      return {
+        success: false,
+        query,
+        serverIp,
+        records: [],
+        reason: `DNS query blocked by firewall ${hopDev.hostname}: ${fwEval.reason}`,
+      };
+    }
+  }
+
   const trimmed = query.trim();
+  const lowerQuery = trimmed.toLowerCase();
   if (isValidIPv4(trimmed)) {
+    // Check explicit PTR records in reverse lookup zones first
+    for (const srv of devices) {
+      if (srv.powerState !== 'on' || !srv.services.some((s) => s.name === 'DNS' && s.enabled)) continue;
+      for (const zone of srv.osProfile?.dnsZones || []) {
+        if (zone.type !== 'Reverse') continue;
+        const lastOctet = trimmed.split('.')[3];
+        const ptr = zone.records.find((r) => r.type === 'PTR' && r.host === lastOctet);
+        if (ptr) {
+          return {
+            success: true,
+            query: trimmed,
+            serverIp,
+            records: [{ type: 'PTR', name: trimmed, value: ptr.value, ttl: ptr.ttl || 3600 }],
+            reason: `Reverse lookup answered by ${srv.hostname} zone ${zone.name}.`,
+          };
+        }
+      }
+    }
     const match = findDeviceByIp(trimmed, devices);
     if (match) {
       return {
@@ -367,6 +465,28 @@ export function simulateDnsLookup(
         records: [{ type: 'PTR', name: trimmed, value: `${match.device.hostname}.corp.local`, ttl: 3600 }],
         reason: `Reverse lookup answered by ${dnsServer.hostname}.`,
       };
+    }
+  }
+
+  // Check explicit A record from Windows Server DNS zones for accurate TTL
+  for (const srv of devices) {
+    if (srv.powerState !== 'on' || !srv.services.some((s) => s.name === 'DNS' && s.enabled)) continue;
+    for (const zone of srv.osProfile?.dnsZones || []) {
+      if (zone.type !== 'Forward') continue;
+      const zLower = zone.name.toLowerCase();
+      for (const rec of zone.records) {
+        const hLower = rec.host.toLowerCase();
+        const fqdn = hLower === '@' ? zLower : `${hLower}.${zLower}`;
+        if ((fqdn === lowerQuery || hLower === lowerQuery) && rec.type === 'A' && isValidIPv4(rec.value)) {
+          return {
+            success: true,
+            query: trimmed,
+            serverIp: srv.interfaces.find((i) => i.enabled && i.ip)?.ip || serverIp,
+            records: [{ type: 'A', name: fqdn, value: rec.value, ttl: rec.ttl || 3600 }],
+            reason: `Authoritative answer from ${srv.hostname} zone ${zone.name}.`,
+          };
+        }
+      }
     }
   }
 

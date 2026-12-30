@@ -12,6 +12,8 @@ import {
   executeLinuxShell,
   executeSophosCli,
 } from './cli/otherVendorsParser';
+import { executeWindowsCmd } from './cli/windowsCmdParser';
+import { executePowerShell } from './cli/powershellParser';
 import {
   createInitialCliSession,
   getVendorModeLabel,
@@ -68,8 +70,12 @@ export function getQuickCommands(device: Device, session?: CliSessionState): str
     }
     case 'sophos':
       return ['system status', 'interface status', 'routing information', 'arp information', 'vpn status', 'service status', 'dns diagnostics'];
+    case 'windows_cmd':
+      return ['ipconfig /all', 'ipconfig /renew', 'netsh interface ip show config', 'netsh interface ip set address "Ethernet0" dhcp', 'ping 192.168.10.1', 'tracert 8.8.8.8', 'nslookup file.corp.local', 'arp -a', 'route print', 'whoami'];
+    case 'windows_ps':
+      return ['Get-NetAdapter', 'Get-NetIPConfiguration', 'Get-NetRoute', 'New-NetIPAddress -InterfaceAlias Ethernet0 -IPAddress 192.168.10.25 -PrefixLength 24 -DefaultGateway 192.168.10.1', 'Set-NetIPInterface -InterfaceAlias Ethernet0 -Dhcp Enabled', 'Test-Connection 192.168.10.1', 'Get-Service', 'Get-ComputerInfo'];
     case 'linux':
-      return ['ip a', 'ip r', 'arp -a', 'ss -tuln', 'nslookup file.corp.local', 'uptime', 'free -h', 'ping 192.168.10.1'];
+      return ['ip a', 'ip r', 'sudo dhclient eth0', 'sudo ip addr add 192.168.40.25/24 dev eth0', 'arp -a', 'ss -tuln', 'ls -la', 'sudo systemctl status ssh', 'ping 192.168.10.1'];
     default:
       return ['help', 'show interfaces', 'show ip route', 'show arp', 'show version', 'show system status', 'ping 192.168.40.10'];
   }
@@ -90,10 +96,18 @@ export function getCliCompletions(
 
   if (session.vendorMode === 'cisco_ios' || session.vendorMode === 'cisco_ios_xe' || session.vendorMode === 'ruckus') {
     const level = session.vendorMode === 'ruckus' ? session.ruckusLevel : session.ciscoLevel;
-    if (prev === 'show' || prev === 'sh') {
+    const isShowCtx = parts.length >= 2 && (parts[0].toLowerCase() === 'show' || parts[0].toLowerCase() === 'sh');
+    const isDoShowCtx = parts.length >= 3 && parts[0].toLowerCase() === 'do' && (parts[1].toLowerCase() === 'show' || parts[1].toLowerCase() === 'sh');
+    if (prev === 'do') {
+      pool = ['show', 'ping', 'traceroute', 'write', 'copy'];
+    } else if (prev === 'show' || prev === 'sh') {
       pool = ['interfaces', 'ip', 'running-config', 'startup-config', 'version', 'arp', 'mac', 'vlan', 'spanning-tree', 'cdp', 'lldp', 'protocols'];
+    } else if ((isShowCtx || isDoShowCtx) && (prev === 'interface' || prev === 'interfaces' || prev === 'int')) {
+      pool = ['brief', 'status', 'trunk', ...device.interfaces.filter((i) => i.type !== 'power').map((i) => i.name)];
+    } else if ((isShowCtx || isDoShowCtx) && (prev === 'vlan' || prev === 'vl')) {
+      pool = ['brief', 'summary', 'id'];
     } else if (prev === 'ip' && level !== 'config-if') {
-      pool = level === 'config' ? ['route', 'default-gateway'] : ['interface', 'route', 'protocols'];
+      pool = level === 'config' && !isDoShowCtx ? ['route', 'default-gateway'] : ['interface', 'route', 'protocols'];
     } else if (prev === 'ip' && level === 'config-if') {
       pool = ['address'];
     } else if (prev === 'interface' || prev === 'int') {
@@ -119,7 +133,7 @@ export function getCliCompletions(
     } else if (level === 'config-if') {
       pool = ['description', 'ip', 'shutdown', 'no', 'speed', 'duplex', 'switchport', 'end', 'exit', 'do'];
     } else {
-      pool = ['name', 'end', 'exit'];
+      pool = ['name', 'end', 'exit', 'do'];
     }
   } else if (session.vendorMode === 'fortigate' || session.vendorMode === 'fortiswitch') {
     if (session.fortiStack.length === 0) {
@@ -135,11 +149,21 @@ export function getCliCompletions(
         pool = ['config', 'get', 'show', 'diagnose', 'execute', 'exit'];
       }
     } else if (session.fortiStack.length === 1) {
-      pool = prev === 'edit'
-        ? device.interfaces.filter((i) => i.type !== 'power').map((i) => i.name)
-        : ['edit', 'show', 'get', 'end', 'abort'];
+      if (prev === 'edit') {
+        pool = session.fortiStack[0] === 'system dhcp server'
+          ? (device.dhcpScopes || []).map((sc) => sc.id)
+          : device.interfaces.filter((i) => i.type !== 'power').map((i) => i.name);
+      } else {
+        pool = session.fortiStack[0] === 'system dhcp server'
+          ? ['edit', 'delete', 'show', 'get', 'end', 'abort']
+          : ['edit', 'show', 'get', 'end', 'abort'];
+      }
+    } else if (prev === 'set' && session.fortiStack[0] === 'system interface') {
+      pool = ['ip', 'vlanid', 'interface', 'role', 'allowaccess', 'alias', 'description', 'status', 'type'];
+    } else if (prev === 'set' && session.fortiStack[0] === 'system dhcp server') {
+      pool = ['interface', 'vlanid', 'default-gateway', 'netmask', 'start-ip', 'end-ip', 'dns-server1', 'lease-time', 'status'];
     } else {
-      pool = ['set', 'unset', 'append', 'unselect', 'show', 'next', 'end', 'abort'];
+      pool = ['set', 'unset', 'append', 'unselect', 'config', 'show', 'next', 'end', 'abort'];
     }
   } else if (session.vendorMode === 'huawei') {
     if (prev === 'display' || prev === 'dis') {
@@ -155,8 +179,28 @@ export function getCliCompletions(
     }
   } else if (session.vendorMode === 'sophos') {
     pool = ['system status', 'interface status', 'routing information', 'arp information', 'ping', 'traceroute', 'dns diagnostics', 'vpn status', 'service status', 'help', 'exit'];
+  } else if (session.vendorMode === 'windows_cmd') {
+    if (prev === 'ipconfig') {
+      pool = ['/all', '/release', '/renew', '/flushdns', '/displaydns'];
+    } else if (prev === 'ping') {
+      pool = ['-t', '-n', '-l', '-w', '-a', '-4', '-6'];
+    } else if (prev === 'tracert') {
+      pool = ['-d', '-h', '-w'];
+    } else if (prev === 'arp') {
+      pool = ['-a', '-d'];
+    } else if (prev === 'route') {
+      pool = ['print', 'add', 'delete'];
+    } else if (prev === 'netstat') {
+      pool = ['-an', '-ano', '-r'];
+    } else if (prev === 'nbtstat') {
+      pool = ['-n', '-a', '-A', '-c', '-r'];
+    } else {
+      pool = ['ipconfig', 'netsh', 'ping', 'tracert', 'pathping', 'nslookup', 'arp', 'route', 'netstat', 'nbtstat', 'telnet', 'ftp', 'ssh', 'curl', 'hostname', 'getmac', 'whoami', 'systeminfo', 'dir', 'cd', 'mkdir', 'rmdir', 'copy', 'move', 'del', 'type', 'echo', 'tasklist', 'taskkill', 'sc', 'shutdown', 'cls', 'exit', 'help'];
+    }
+  } else if (session.vendorMode === 'windows_ps') {
+    pool = ['Get-NetAdapter', 'Enable-NetAdapter', 'Disable-NetAdapter', 'Get-NetIPAddress', 'Get-NetIPConfiguration', 'Get-DnsClientServerAddress', 'Clear-DnsClientCache', 'New-NetIPAddress', 'Set-DnsClientServerAddress', 'Set-NetIPInterface', 'Get-NetRoute', 'Get-NetNeighbor', 'Test-Connection', 'Test-NetConnection', 'Resolve-DnsName', 'Get-Service', 'Start-Service', 'Stop-Service', 'Restart-Service', 'Get-Process', 'Get-ComputerInfo', 'Get-LocalUser', 'Get-LocalGroup', 'Get-EventLog', 'Get-WinEvent', 'Get-Help', 'Clear-Host', 'Exit'];
   } else if (session.vendorMode === 'linux') {
-    pool = ['ip addr', 'ip route', 'ifconfig', 'ping', 'traceroute', 'nslookup', 'dig', 'arp -a', 'ss -tuln', 'netstat', 'hostname', 'uptime', 'free -h', 'systemctl', 'clear', 'exit'];
+    pool = ['ip a', 'ip addr add', 'ip addr flush', 'ip link', 'ip route', 'ip route add default via', 'ip neigh', 'dhclient', 'sudo dhclient', 'sudo ip addr add', 'ifconfig', 'ping', 'traceroute', 'tracepath', 'nslookup', 'dig', 'host', 'arp -a', 'ss -tuln', 'ls -la', 'cd', 'pwd', 'cat', 'mkdir', 'touch', 'rm', 'cp', 'mv', 'grep', 'find', 'chmod', 'chown', 'whoami', 'id', 'uname -a', 'hostnamectl', 'df -h', 'free -h', 'uptime', 'sudo systemctl', 'sudo apt', 'history', 'clear', 'exit'];
   } else {
     pool = ['help', 'show interfaces', 'show ip route', 'show version', 'show arp', 'show system status', 'ping', 'traceroute', 'disable', 'enable', 'clear', 'exit'];
   }
@@ -377,6 +421,36 @@ export function executeCliCommand(
     };
   }
 
+  const lowerInput = input.toLowerCase();
+  const customOs = device.osProfile?.customOs;
+  if (customOs) {
+    if (lowerInput === 'osinfo') {
+      return {
+        lines: [
+          `Mounted Custom OS: ${customOs.name} v${customOs.version}`,
+          `Image File:        ${customOs.fileName} (${customOs.fileSize.toLocaleString()} bytes)`,
+          `Type / Runtime:    ${customOs.kind.toUpperCase()} / ${customOs.osFamily} (${customOs.cliPromptStyle})`,
+          `SHA-256${customOs.checksumPartial ? ' (partial)' : ''}: ${customOs.checksum}`,
+          `Booted At:         ${new Date(customOs.bootedAt).toLocaleString()}`,
+          ...(customOs.customCommands && Object.keys(customOs.customCommands).length > 0
+            ? [`Custom Commands:   ${Object.keys(customOs.customCommands).join(', ')}`]
+            : []),
+          ...(customOs.kind === 'image'
+            ? ['Note: Running in simulator runtime (raw binary image is not executed natively).']
+            : []),
+        ],
+        nextSession: session as unknown as Record<string, unknown>,
+      };
+    }
+    const bundledLines = customOs.customCommands?.[lowerInput];
+    if (bundledLines) {
+      return {
+        lines: bundledLines,
+        nextSession: session as unknown as Record<string, unknown>,
+      };
+    }
+  }
+
   let out;
   switch (session.vendorMode) {
     case 'cisco_ios':
@@ -394,6 +468,12 @@ export function executeCliCommand(
     case 'sophos':
       out = executeSophosCli(rawInput, device, devices, cables, session);
       break;
+    case 'windows_cmd':
+      out = executeWindowsCmd(rawInput, device, devices, cables, session);
+      break;
+    case 'windows_ps':
+      out = executePowerShell(rawInput, device, devices, cables, session);
+      break;
     case 'linux':
       out = executeLinuxShell(rawInput, device, devices, cables, session);
       break;
@@ -401,12 +481,118 @@ export function executeCliCommand(
       return executeGeneric(rawInput, device, devices, cables, vlans, session);
   }
 
+  if (out.isError) {
+    const hint = getCommandFeedbackHint(input, session.vendorMode);
+    if (hint) {
+      out = { ...out, lines: [...out.lines, '', ...hint] };
+    }
+  }
+
   return {
     lines: out.lines,
     clear: out.clear,
     exit: out.exit,
     isError: out.isError,
+    streamPing: out.streamPing,
     nextSession: out.nextSession as unknown as Record<string, unknown>,
     mutations: out.mutations as unknown as Array<Record<string, unknown>>,
   };
+}
+
+function getCommandFeedbackHint(input: string, vendorMode: CliSessionState['vendorMode']): string[] | null {
+  const lower = input.trim().toLowerCase();
+  const isWinCmd = vendorMode === 'windows_cmd';
+  const isWinPs = vendorMode === 'windows_ps';
+  const isLinux = vendorMode === 'linux';
+  const isCisco = vendorMode === 'cisco_ios' || vendorMode === 'cisco_ios_xe' || vendorMode === 'ruckus';
+  const isForti = vendorMode === 'fortigate' || vendorMode === 'fortiswitch';
+  const isHuawei = vendorMode === 'huawei';
+
+  if (isWinCmd) {
+    if (lower === 'ifconfig' || lower.startsWith('ip a') || lower.startsWith('ip r') || lower === 'ls' || lower.startsWith('systemctl')) {
+      return [
+        '[Instructor] Wrong OS syntax: that is a Linux command.',
+        '  Why: Windows Command Prompt uses its own networking tools.',
+        '  Try: "ipconfig /all", "route print", "dir", or "sc query".',
+      ];
+    }
+    if (lower.startsWith('show ') || lower.startsWith('sh ') || lower === 'conf t' || lower === 'en') {
+      return [
+        '[Instructor] Wrong vendor syntax: that is a Cisco IOS command.',
+        '  Try: "ipconfig /all", "netsh interface ip show config", or "help" for Windows CMD.',
+      ];
+    }
+  }
+
+  if (isWinPs) {
+    if (lower === 'ifconfig' || lower.startsWith('ip a') || lower === 'ls -la') {
+      return [
+        '[Instructor] Wrong OS syntax: PowerShell uses Verb-Noun cmdlets instead of Linux commands.',
+        '  Try: "Get-NetAdapter", "Get-NetIPConfiguration", or "Get-Help".',
+      ];
+    }
+  }
+
+  if (isLinux) {
+    if (lower.startsWith('ipconfig') || lower === 'route print' || lower === 'tracert' || lower.startsWith('netsh') || lower === 'dir') {
+      return [
+        '[Instructor] Wrong OS syntax: that is a Windows CMD command.',
+        '  Why: Linux uses iproute2 and GNU coreutils.',
+        '  Try: "ip a", "ip r", "traceroute <ip>", "ls -la", or "sudo systemctl status ssh".',
+      ];
+    }
+    if (lower.startsWith('show ') || lower.startsWith('sh ') || lower === 'conf t') {
+      return [
+        '[Instructor] Wrong vendor syntax: that is a Cisco IOS command.',
+        '  Try: "ip a", "ip r", "ss -tuln", or "help" for Linux bash commands.',
+      ];
+    }
+  }
+
+  if (isCisco) {
+    if (lower.startsWith('ipconfig') || lower.startsWith('netsh') || lower.startsWith('get-net')) {
+      return [
+        '[Instructor] Wrong OS syntax: Windows commands do not run on Cisco IOS.',
+        '  Try: "en", "sh ip int br", "sh vlan brief", or "conf t".',
+      ];
+    }
+    if (lower.startsWith('display ') || lower.startsWith('dis ') || lower === 'system-view' || lower === 'sys') {
+      return [
+        '[Instructor] Wrong vendor syntax: that is a Huawei VRP command.',
+        '  Try Cisco equivalents: "show" instead of "display", and "configure terminal" instead of "system-view".',
+      ];
+    }
+    if (lower.startsWith('get system') || lower.startsWith('config system')) {
+      return [
+        '[Instructor] Wrong vendor syntax: that is a FortiGate FortiOS command.',
+        '  Try Cisco IOS equivalents: "show version", "show ip interface brief", or "conf t".',
+      ];
+    }
+  }
+
+  if (isForti) {
+    if (lower.startsWith('show ip ') || lower.startsWith('sh ip ') || lower === 'conf t' || lower === 'en' || lower.startsWith('switchport')) {
+      return [
+        '[Instructor] Wrong vendor syntax: Cisco IOS commands are not accepted on FortiGate CLI.',
+        '  Try FortiOS equivalents: "get system status", "show system interface", or "config system interface".',
+      ];
+    }
+    if (lower.startsWith('ipconfig') || lower === 'ip a' || lower.startsWith('systemctl')) {
+      return [
+        '[Instructor] Wrong OS syntax: Windows/Linux commands do not run on FortiOS.',
+        '  Try: "get system status", "execute ping 8.8.8.8", or "show firewall policy".',
+      ];
+    }
+  }
+
+  if (isHuawei) {
+    if (lower.startsWith('show ') || lower.startsWith('sh ') || lower === 'conf t' || lower.startsWith('switchport')) {
+      return [
+        '[Instructor] Wrong vendor syntax: Cisco IOS commands do not run on Huawei VRP.',
+        '  Try VRP equivalents: "system-view" (sys), "display ip interface brief" (dis ip int br), "port default vlan <id>".',
+      ];
+    }
+  }
+
+  return null;
 }

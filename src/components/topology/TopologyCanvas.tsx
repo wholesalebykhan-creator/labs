@@ -15,6 +15,7 @@ import { TopologyToolbar } from './TopologyToolbar';
 import { DeviceLibrary } from './DeviceLibrary';
 import { CableModal } from './CableModal';
 import type { Device, DeviceTemplate } from '../../types/network';
+import { getDeviceOsLaunchMode } from '../../engine/osLaunch';
 
 const NODE_W = 176;
 const NODE_H = 88;
@@ -37,6 +38,8 @@ export function TopologyCanvas() {
     addDeviceFromTemplate,
     deleteCable,
     deleteSelected,
+    openOsDesktop,
+    openDeviceInBrowser,
   } = useNetworkStore();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -463,6 +466,17 @@ export function TopologyCanvas() {
                       moved: false,
                     };
                   }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (cablingMode) return;
+                    const mode = getDeviceOsLaunchMode(device);
+                    if (mode === 'windows' || mode === 'linux' || mode === 'switch') {
+                      openOsDesktop(device.id);
+                    } else {
+                      openDeviceInBrowser(device.id);
+                    }
+                  }}
+                  title={`${device.hostname} (${device.model}) — Double-click to open ${getDeviceOsLaunchMode(device) === 'windows' ? 'Windows Desktop' : getDeviceOsLaunchMode(device) === 'linux' ? 'Linux Desktop' : getDeviceOsLaunchMode(device) === 'switch' ? 'Switch Management GUI' : 'Web GUI'}`}
                   style={{
                     position: 'absolute',
                     left: device.position.x,
@@ -496,7 +510,7 @@ export function TopologyCanvas() {
                           {device.hostname}
                         </div>
                         <div className="text-[10px] text-[#94A3B8] truncate">
-                          {device.model}
+                          {device.osProfile?.customOs ? `OS: ${device.osProfile.customOs.name}` : device.model}
                         </div>
                       </div>
                     </div>
@@ -513,7 +527,7 @@ export function TopologyCanvas() {
                       {primaryIp}
                     </span>
                     <span className="text-[#94A3B8] whitespace-nowrap tabular-nums">
-                      {device.interfaces.length}p
+                      {device.osProfile?.customOs ? 'Custom' : `${device.interfaces.length}p`}
                     </span>
                   </div>
                 </div>

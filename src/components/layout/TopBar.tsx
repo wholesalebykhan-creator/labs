@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, Check, LayoutGrid, Network, Save, Trash2 } from 'lucide-react';
+import { Bell, Check, HardDrive, LayoutGrid, Network, Save, Trash2 } from 'lucide-react';
 import type { AppTab } from '../../types/network';
 import { useNetworkStore } from '../../store/useNetworkStore';
 import { deriveDeviceStatus, evaluateCableStatus } from '../../engine/topologyEngine';
@@ -27,6 +27,8 @@ export function TopBar() {
     saveCurrentProject,
     renameProject,
     setLabOpened,
+    osImages,
+    setOsManagerOpen,
   } = useNetworkStore();
 
   const [notifOpen, setNotifOpen] = useState(false);
@@ -245,6 +247,21 @@ export function TopBar() {
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={() => setOsManagerOpen(true)}
+          title="Upload and manage custom OS images, bundles, and device configs"
+          className="h-8 px-2.5 rounded-md bg-[#1B2638] hover:bg-[#212E44] border border-[#29374A] text-[#E5E7EB] text-[12px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+        >
+          <HardDrive className="w-3.5 h-3.5 text-[#60A5FA]" />
+          <span className="hidden md:inline">OS Images</span>
+          {osImages.length > 0 && (
+            <span className="text-[10.5px] font-mono text-[#60A5FA] tabular-nums">
+              {osImages.length}
+            </span>
+          )}
+        </button>
 
         <button
           type="button"

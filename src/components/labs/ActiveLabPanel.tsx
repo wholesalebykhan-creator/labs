@@ -1,22 +1,30 @@
 import { useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronUp, Circle, HelpCircle, LogOut, RefreshCw } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronUp, Circle, GraduationCap, HelpCircle, LogOut, RefreshCw } from 'lucide-react';
 import { LAB_SCENARIOS } from '../../data/labScenarios';
 import { useNetworkStore } from '../../store/useNetworkStore';
+import type { LearningMode } from '../../types/network';
+
+const LEARNING_MODES: Array<{ id: LearningMode; label: string }> = [
+  { id: 'beginner', label: 'Beginner' },
+  { id: 'intermediate', label: 'Intermediate' },
+  { id: 'expert', label: 'Expert' },
+];
 
 export function ActiveLabPanel() {
-  const { project, exitLab, revealLabHint, evaluateActiveLab } = useNetworkStore();
+  const { project, preferences, updatePreferences, exitLab, revealLabHint, evaluateActiveLab, setSelectedDevice } = useNetworkStore();
   const [collapsed, setCollapsed] = useState(false);
 
   if (!project.activeLab) return null;
   const scenario = LAB_SCENARIOS.find((l) => l.id === project.activeLab!.labId);
   if (!scenario) return null;
 
+  const learningMode: LearningMode = preferences.learningMode || 'beginner';
   const { completedObjectiveIds, score, revealedHints } = project.activeLab;
   const pct = Math.round((completedObjectiveIds.length / scenario.objectives.length) * 100);
 
   return (
     <div className="bg-[#111827] border-b border-[#2585F5]/50 shrink-0 z-20">
-      <div className="px-4 py-2 flex items-center justify-between gap-4">
+      <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
@@ -37,7 +45,25 @@ export function ActiveLabPanel() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <div className="hidden md:flex items-center gap-2 w-32">
+          {/* Teaching Mode Switcher */}
+          <div className="hidden lg:flex items-center gap-0.5 bg-[#0B1120] border border-[#29374A] rounded p-0.5" title="Teaching Mode">
+            <GraduationCap className="w-3.5 h-3.5 text-[#60A5FA] mx-1 shrink-0" />
+            {LEARNING_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => updatePreferences({ learningMode: m.id })}
+                className={`px-2 py-0.5 rounded text-[10.5px] font-medium cursor-pointer transition-colors ${
+                  learningMode === m.id
+                    ? 'bg-[#2585F5] text-white'
+                    : 'text-[#94A3B8] hover:text-[#E5E7EB]'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <div className="hidden md:flex items-center gap-2 w-28">
             <div className="flex-1 h-1.5 rounded-full bg-[#1B2638] overflow-hidden">
               <div
                 className="h-full bg-[#22C55E] transition-all"
@@ -75,10 +101,15 @@ export function ActiveLabPanel() {
             return (
               <div
                 key={obj.id}
+                onClick={() => {
+                  if (obj.targetDeviceId) setSelectedDevice(obj.targetDeviceId);
+                }}
                 className={`p-2.5 rounded-md border text-[12px] ${
+                  obj.targetDeviceId ? 'cursor-pointer' : ''
+                } ${
                   done
                     ? 'bg-[#22C55E]/10 border-[#22C55E]/40'
-                    : 'bg-[#1B2638] border-[#29374A]'
+                    : 'bg-[#1B2638] border-[#29374A] hover:border-[#3B4E68]'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">

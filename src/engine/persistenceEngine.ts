@@ -1,4 +1,4 @@
-import type { Cable, Device, Project, ProjectSnapshot, UIPreferences } from '../types/network';
+import type { Cable, CustomOsImageRecord, Device, Project, ProjectSnapshot, UIPreferences } from '../types/network';
 import {
   deriveDeviceStatus,
   evaluateCableStatus,
@@ -8,9 +8,11 @@ import {
 } from './topologyEngine';
 
 const DB_NAME = 'CorpNetLabSimulatorDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_PROJECTS = 'projects';
 const STORE_SNAPSHOTS = 'snapshots';
+const STORE_OS_IMAGES = 'os_images';
+const STORE_OS_BLOBS = 'os_image_blobs';
 const PREFS_KEY = 'corpnet_ui_prefs_v1';
 const LAST_PROJECT_KEY = 'corpnet_last_project_id_v1';
 
@@ -20,6 +22,7 @@ const DEFAULT_PREFS: UIPreferences = {
   showTrafficAnimation: true,
   showMinimap: true,
   libraryOpen: true,
+  learningMode: 'beginner',
 };
 
 function openDb(): Promise<IDBDatabase> {
@@ -36,6 +39,12 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_SNAPSHOTS)) {
         db.createObjectStore(STORE_SNAPSHOTS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_OS_IMAGES)) {
+        db.createObjectStore(STORE_OS_IMAGES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_OS_BLOBS)) {
+        db.createObjectStore(STORE_OS_BLOBS);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -163,6 +172,65 @@ export async function deleteSnapshotFromDb(snapshotId: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_SNAPSHOTS, 'readwrite');
     tx.objectStore(STORE_SNAPSHOTS).delete(snapshotId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function saveOsImageToDb(
+  record: CustomOsImageRecord,
+  blob?: Blob
+): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_OS_IMAGES, STORE_OS_BLOBS], 'readwrite');
+    tx.objectStore(STORE_OS_IMAGES).put(record);
+    if (blob && record.blobStored) {
+      tx.objectStore(STORE_OS_BLOBS).put(blob, record.id);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function listOsImagesFromDb(): Promise<CustomOsImageRecord[]> {
+  try {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_OS_IMAGES, 'readonly');
+      const req = tx.objectStore(STORE_OS_IMAGES).getAll();
+      req.onsuccess = () => {
+        const list = (req.result as CustomOsImageRecord[]) || [];
+        list.sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
+        resolve(list);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function getOsImageBlobFromDb(id: string): Promise<Blob | null> {
+  try {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_OS_BLOBS, 'readonly');
+      const req = tx.objectStore(STORE_OS_BLOBS).get(id);
+      req.onsuccess = () => resolve((req.result as Blob) || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteOsImageFromDb(id: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_OS_IMAGES, STORE_OS_BLOBS], 'readwrite');
+    tx.objectStore(STORE_OS_IMAGES).delete(id);
+    tx.objectStore(STORE_OS_BLOBS).delete(id);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

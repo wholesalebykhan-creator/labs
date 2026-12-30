@@ -67,8 +67,50 @@ function withLevel(session: CliSessionState, level: CiscoModeLevel, extra?: Part
 }
 
 export function getCiscoHelpLines(level: CiscoModeLevel, prefixTokens: string[]): string[] {
-  const first = prefixTokens[0]?.toLowerCase() || '';
+  const tokens = prefixTokens.map((t) => t.toLowerCase());
+  const first = tokens[0] || '';
+  const second = tokens[1] || '';
+  const third = tokens[2] || '';
+
+  // Support `do ?` and `do show ... ?` in config modes
+  if (first === 'do' && (level === 'config' || level === 'config-if' || level === 'config-vlan')) {
+    if (tokens.length === 1) {
+      return [
+        '  copy               Copy from running-config to startup-config',
+        '  ping               Send echo messages',
+        '  show               Show running system information',
+        '  traceroute         Trace route to destination',
+        '  write              Write running configuration to memory',
+      ];
+    }
+    return getCiscoHelpLines('privileged', prefixTokens.slice(1));
+  }
+
   if (first && 'show'.startsWith(first)) {
+    if (second && 'ip'.startsWith(second)) {
+      if (third && 'interface'.startsWith(third)) {
+        return ['  brief              Brief summary of IP status and configuration'];
+      }
+      return [
+        '  interface          IP interface status and configuration',
+        '  protocols          IP routing protocol status',
+        '  route              IP routing table',
+      ];
+    }
+    if (second && 'vlan'.startsWith(second)) {
+      return [
+        '  brief              VTP all VLAN status in brief',
+        '  id                 VLAN status by VLAN id',
+        '  summary            VLAN summary information',
+      ];
+    }
+    if (second && 'interfaces'.startsWith(second)) {
+      return [
+        '  status             Show interface status lines',
+        '  trunk              Show interface trunk information',
+        '  <interface-name>   Specific interface (e.g. gi0/1, fa0/1)',
+      ];
+    }
     return [
       '  arp                ARP table',
       '  cdp                CDP neighbor information',
@@ -94,11 +136,28 @@ export function getCiscoHelpLines(level: CiscoModeLevel, prefixTokens: string[])
     ];
   }
   if (level === 'config-if' && first && 'ip'.startsWith(first)) {
+    return ['  address            Set the IP address of an interface'];
+  }
+  if (level === 'config-if' && first && 'no'.startsWith(first)) {
     return [
-      '  address            Set the IP address of an interface',
+      '  description        Remove interface description',
+      '  ip                 Disable IP addressing on interface',
+      '  shutdown           Enable the selected interface (no shut)',
     ];
   }
   if (level === 'config-if' && first && 'switchport'.startsWith(first)) {
+    if (second && 'mode'.startsWith(second)) {
+      return [
+        '  access             Set trunking mode to ACCESS unconditionally',
+        '  trunk              Set trunking mode to TRUNK unconditionally',
+      ];
+    }
+    if (second && 'access'.startsWith(second)) {
+      return ['  vlan               Set VLAN when interface is in access mode'];
+    }
+    if (second && 'trunk'.startsWith(second)) {
+      return ['  allowed            Set allowed VLAN characteristics when interface is in trunking mode'];
+    }
     return [
       '  access             Set access mode characteristics of the interface',
       '  mode               Set trunking mode of the interface',
@@ -247,7 +306,15 @@ export function executeCiscoLike(
   let usedDo = false;
 
   // Allow `do show ...` inside config modes
-  if ((level === 'config' || level === 'config-if' || level === 'config-vlan') && t0 === 'do' && tokens.length >= 2) {
+  if ((level === 'config' || level === 'config-if' || level === 'config-vlan') && t0 === 'do') {
+    if (tokens.length < 2) {
+      return {
+        isError: true,
+        lines: ['% Incomplete command. Usage: do <privileged-command> (e.g. do sh ip int br)'],
+        nextSession: session,
+        mutations,
+      };
+    }
     cmdTokens = tokens.slice(1);
     effectiveLevel = 'privileged';
     usedDo = true;
@@ -516,11 +583,44 @@ export function executeCiscoLike(
     }
 
     if (s1 === 'vlan') {
+      let vlanList = vlans;
+      if (cmdTokens[2]) {
+        const vSub = matchKeyword(cmdTokens[2], ['brief', 'summary', 'id']);
+        if (!vSub.match) {
+          return {
+            isError: true,
+            lines: caretLines(rawInput, rawInput.indexOf(cmdTokens[2]), `% Invalid input detected at '^' marker.`),
+            nextSession: session,
+            mutations,
+          };
+        }
+        if (vSub.match === 'summary') {
+          return {
+            lines: [
+              `Number of existing VLANs                     : ${vlans.length}`,
+              `Number of existing VTP VLANs                 : ${vlans.length}`,
+              `Number of existing extended VLANs            : ${vlans.filter((v) => v.id > 1005).length}`,
+            ],
+            nextSession: session,
+            mutations,
+          };
+        }
+        if (vSub.match === 'id') {
+          const vid = Number(cmdTokens[3]);
+          if (!Number.isInteger(vid)) {
+            return { isError: true, lines: ['% Incomplete command. Usage: show vlan id <1-4094>'], nextSession: session, mutations };
+          }
+          vlanList = vlans.filter((v) => v.id === vid);
+          if (vlanList.length === 0) {
+            return { isError: true, lines: [`VLAN id ${vid} not found in current VLAN database`], nextSession: session, mutations };
+          }
+        }
+      }
       return {
         lines: [
           'VLAN Name                             Status    Ports',
           '---- -------------------------------- --------- -------------------------------',
-          ...vlans.map((v) => {
+          ...vlanList.map((v) => {
             const ports = device.interfaces
               .filter((i) => i.type !== 'power' && (i.vlanId === v.id || i.allowedVlans?.includes(v.id)))
               .map((i) => i.name)
@@ -637,9 +737,23 @@ export function executeCiscoLike(
           mutations,
         };
       }
-      // Full `show interfaces`
+      // Full `show interfaces` or specific `show interfaces <if>`
+      const allDataIfs = device.interfaces.filter((x) => x.type !== 'power');
+      let targetIfs = allDataIfs;
+      if (cmdTokens[2]) {
+        const ifLookup = resolveInterface(cmdTokens.slice(2).join(''), allDataIfs);
+        if (!ifLookup.iface) {
+          return {
+            isError: true,
+            lines: [ifLookup.ambiguous ? `% Ambiguous interface: ${cmdTokens.slice(2).join(' ')} (${ifLookup.candidates.join(', ')})` : `% Invalid input detected at '^' marker.`],
+            nextSession: session,
+            mutations,
+          };
+        }
+        targetIfs = [ifLookup.iface];
+      }
       const out: string[] = [];
-      for (const i of device.interfaces.filter((x) => x.type !== 'power')) {
+      for (const i of targetIfs) {
         const cable = getCableForInterface(cables, device.id, i.id);
         const link = cable ? evaluateCableStatus(cable, devices) : null;
         const proto = !i.enabled ? 'down' : link?.up && link.vlanCompatible ? 'up' : 'down';

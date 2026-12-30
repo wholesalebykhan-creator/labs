@@ -141,7 +141,8 @@ export function CableModal() {
                 const occupied = getCableForInterface(project.cables, sourceDevice.id, iface.id);
                 return (
                   <option key={iface.id} value={iface.id}>
-                    {iface.name} ({iface.type} · VLAN {iface.vlanId}){occupied ? ' [IN USE]' : ''}
+                    {iface.name} ({iface.type}
+                    {sourceDevice.category !== 'Laptop' && sourceDevice.category !== 'PC' ? ` · VLAN ${iface.vlanId}` : ''}){occupied ? ' [IN USE]' : ''}
                   </option>
                 );
               })}
@@ -165,7 +166,8 @@ export function CableModal() {
                 const occupied = getCableForInterface(project.cables, targetDevice.id, iface.id);
                 return (
                   <option key={iface.id} value={iface.id}>
-                    {iface.name} ({iface.type} · VLAN {iface.vlanId}){occupied ? ' [IN USE]' : ''}
+                    {iface.name} ({iface.type}
+                    {targetDevice.category !== 'Laptop' && targetDevice.category !== 'PC' ? ` · VLAN ${iface.vlanId}` : ''}){occupied ? ' [IN USE]' : ''}
                   </option>
                 );
               })}

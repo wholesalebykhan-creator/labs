@@ -21,6 +21,7 @@ import {
   type CliSessionState,
 } from '../../engine/cliEngine';
 import type { CliMutation } from '../../engine/cli/cliTypes';
+import { simulatePing } from '../../engine/networkEngine';
 import type { FirewallPolicy } from '../../types/network';
 
 interface HistoryEntry {
@@ -81,6 +82,7 @@ export function CliDrawer() {
     openCli,
     updateDevice,
     updateInterface,
+    addVirtualInterface,
     addVlan,
     addRoute,
     deleteRoute,
@@ -95,6 +97,8 @@ export function CliDrawer() {
     incrementPolicyHit,
     logEvent,
     pushToast,
+    patchDeviceOsProfile,
+    recordExecutedCommand,
   } = useNetworkStore();
 
   const device = project.devices.find((d) => d.id === cliDeviceId);
@@ -108,9 +112,57 @@ export function CliDrawer() {
   const [theme, setTheme] = useState<TerminalTheme>('dark');
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [streamingPing, setStreamingPing] = useState(false);
+  const streamPingRef = useRef<{
+    timer: ReturnType<typeof setInterval>;
+    deviceId: string;
+    target: string;
+    targetIp: string;
+    sent: number;
+    received: number;
+    rtts: number[];
+    entryIndex: number;
+  } | null>(null);
 
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (streamPingRef.current) clearInterval(streamPingRef.current.timer);
+    };
+  }, []);
+
+  const stopStreamPing = () => {
+    const s = streamPingRef.current;
+    if (!s) return;
+    clearInterval(s.timer);
+    streamPingRef.current = null;
+    setStreamingPing(false);
+    const lost = s.sent - s.received;
+    const pct = s.sent > 0 ? Math.round((lost / s.sent) * 100) : 0;
+    const min = s.rtts.length ? Math.min(...s.rtts) : 0;
+    const max = s.rtts.length ? Math.max(...s.rtts) : 0;
+    const avg = s.rtts.length ? Math.round(s.rtts.reduce((a, b) => a + b, 0) / s.rtts.length) : 0;
+    const statsLines = [
+      '',
+      `Ping statistics for ${s.targetIp || s.target}:`,
+      `    Packets: Sent = ${s.sent}, Received = ${s.received}, Lost = ${lost} (${pct}% loss),`,
+      ...(s.rtts.length
+        ? [
+            'Approximate round trip times in milli-seconds:',
+            `    Minimum = ${min}ms, Maximum = ${max}ms, Average = ${avg}ms`,
+          ]
+        : []),
+      'Control-C',
+    ];
+    setEntriesMap((prev) => ({
+      ...prev,
+      [s.deviceId]: (prev[s.deviceId] || []).map((item, idx) =>
+        idx === s.entryIndex ? { ...item, lines: [...item.lines, ...statsLines] } : item
+      ),
+    }));
+  };
 
   useEffect(() => {
     if (device) {
@@ -154,6 +206,9 @@ export function CliDrawer() {
       case 'update_interface':
         updateInterface(device.id, m.interfaceId, m.patch);
         break;
+      case 'add_virtual_interface':
+        addVirtualInterface(device.id, m.iface);
+        break;
       case 'upsert_vlan':
         addVlan(m.vlan);
         break;
@@ -190,6 +245,22 @@ export function CliDrawer() {
       case 'upsert_firewall_address':
         upsertFirewallAddress(device.id, m.name, m.value, m.addrType);
         break;
+      case 'upsert_dhcp_scope': {
+        const fresh = useNetworkStore.getState().project.devices.find((d) => d.id === device.id);
+        const existing = fresh?.dhcpScopes || [];
+        const nextScopes = [
+          ...existing.filter((sc) => sc.id !== m.scope.id),
+          m.scope,
+        ].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+        updateDevice(device.id, { dhcpScopes: nextScopes });
+        break;
+      }
+      case 'delete_dhcp_scope': {
+        const fresh = useNetworkStore.getState().project.devices.find((d) => d.id === device.id);
+        const nextScopes = (fresh?.dhcpScopes || []).filter((sc) => sc.id !== m.scopeId);
+        updateDevice(device.id, { dhcpScopes: nextScopes });
+        break;
+      }
       case 'save_startup_config':
         saveDeviceStartupConfig(device.id, m.configText);
         break;
@@ -204,6 +275,9 @@ export function CliDrawer() {
         break;
       case 'increment_policy_hit':
         incrementPolicyHit(m.firewallId, m.policyId);
+        break;
+      case 'patch_os_profile':
+        patchDeviceOsProfile(device.id, m.patch);
         break;
       case 'log_event':
         logEvent({
@@ -263,6 +337,65 @@ export function CliDrawer() {
       setEntriesMap((s) => ({ ...s, [device.id]: [] }));
     } else if (res.exit) {
       openCli(null);
+    } else if (res.streamPing) {
+      if (streamPingRef.current) stopStreamPing();
+      const sp = res.streamPing;
+      const curList = entriesMap[device.id] || [];
+      const targetIndex = curList.length;
+      setEntriesMap((s) => ({
+        ...s,
+        [device.id]: [
+          ...(s[device.id] || []),
+          { prompt, command: trimmed, lines: res.lines, isError: false },
+        ],
+      }));
+      setStreamingPing(true);
+      const emitTick = () => {
+        const st = useNetworkStore.getState();
+        const curDev = st.project.devices.find((d) => d.id === device.id) || device;
+        const pRes = simulatePing(curDev, sp.target, st.project.devices, st.project.cables);
+        const oversized = sp.bytes > 1500;
+        const rtt = Math.max(1, Math.round(pRes.latencyMs + sp.bytes / 1500));
+        const ok = (sp.ipv6 ? Boolean(curDev.osProfile?.ipv6Enabled) : true) && pRes.success && !oversized && rtt <= sp.timeoutMs;
+        const addr = sp.ipv6 ? (sp.targetIp || sp.target) : (pRes.targetIp || sp.targetIp || sp.target);
+        const line = oversized
+          ? 'Packet needs to be fragmented but DF set.'
+          : ok
+          ? sp.ipv6
+            ? `Reply from ${addr}: time=${rtt}ms`
+            : `Reply from ${addr}: bytes=${sp.bytes} time=${rtt}ms TTL=${pRes.ttl}`
+          : pRes.statusText === 'Destination unreachable'
+          ? `Reply from ${pRes.sourceIp}: Destination host unreachable.`
+          : 'Request timed out.';
+        if (streamPingRef.current) {
+          streamPingRef.current.sent += 1;
+          if (ok) {
+            streamPingRef.current.received += 1;
+            streamPingRef.current.rtts.push(rtt);
+          }
+          streamPingRef.current.targetIp = addr;
+          const idx = streamPingRef.current.entryIndex;
+          const devId = streamPingRef.current.deviceId;
+          setEntriesMap((prev) => ({
+            ...prev,
+            [devId]: (prev[devId] || []).map((item, i) =>
+              i === idx ? { ...item, lines: [...item.lines, line] } : item
+            ),
+          }));
+        }
+      };
+      const timer = setInterval(emitTick, 900);
+      streamPingRef.current = {
+        timer,
+        deviceId: device.id,
+        target: sp.target,
+        targetIp: sp.targetIp || sp.target,
+        sent: 0,
+        received: 0,
+        rtts: [],
+        entryIndex: targetIndex,
+      };
+      setTimeout(emitTick, 60);
     } else {
       setEntriesMap((s) => ({
         ...s,
@@ -272,6 +405,8 @@ export function CliDrawer() {
         ],
       }));
     }
+
+    recordExecutedCommand(device.id, trimmed, !res.isError);
 
     setCmdHistory((h) => ({
       ...h,
@@ -286,6 +421,10 @@ export function CliDrawer() {
 
     if (e.ctrlKey && e.key.toLowerCase() === 'c') {
       e.preventDefault();
+      if (streamPingRef.current) {
+        stopStreamPing();
+        return;
+      }
       setEntriesMap((s) => ({
         ...s,
         [device.id]: [...(s[device.id] || []), { prompt, command: `${input}^C`, lines: [] }],
@@ -386,6 +525,42 @@ export function CliDrawer() {
           <span className="text-[10.5px] font-mono text-[#60A5FA] bg-[#2585F5]/10 px-1.5 py-0.5 rounded border border-[#2585F5]/30 shrink-0">
             {getVendorModeLabel(activeSession.vendorMode)}
           </span>
+          {(activeSession.vendorMode === 'windows_cmd' || activeSession.vendorMode === 'windows_ps') && (
+            <div className="flex items-center bg-[#0B1120] border border-[#29374A] rounded overflow-hidden shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  setCliSessions((prev) => ({
+                    ...prev,
+                    [device.id]: { ...activeSession, vendorMode: 'windows_cmd' },
+                  }))
+                }
+                className={`px-2 py-0.5 text-[10px] font-mono cursor-pointer ${
+                  activeSession.vendorMode === 'windows_cmd'
+                    ? 'bg-[#2585F5] text-white'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                CMD
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setCliSessions((prev) => ({
+                    ...prev,
+                    [device.id]: { ...activeSession, vendorMode: 'windows_ps' },
+                  }))
+                }
+                className={`px-2 py-0.5 text-[10px] font-mono cursor-pointer ${
+                  activeSession.vendorMode === 'windows_ps'
+                    ? 'bg-[#012456] text-[#93C5FD]'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                PowerShell
+              </button>
+            </div>
+          )}
           <span className="text-[11px] text-[#94A3B8] truncate hidden md:inline">
             {device.vendor} {device.model} · {device.firmwareVersion}
           </span>
@@ -508,7 +683,7 @@ export function CliDrawer() {
             onKeyDown={handleKeyDown}
             spellCheck={false}
             autoComplete="off"
-            placeholder="Type command, abbreviation, or ? ..."
+            placeholder={streamingPing ? 'Pinging... press Ctrl+C to stop' : 'Type command, abbreviation, or ? ...'}
             className="flex-1 bg-transparent border-none outline-none font-mono placeholder-[#475569]"
             style={{ fontSize: `${fontSize}px`, color: themeCfg.text }}
           />

@@ -4,13 +4,17 @@ import {
   Cable,
   Check,
   Edit3,
+  HardDrive,
   Monitor,
+  Play,
   Plus,
   Power,
+  RotateCcw,
   RotateCw,
   Terminal,
   Trash2,
   Unplug,
+  Upload,
   X,
 } from 'lucide-react';
 import { useNetworkStore } from '../../store/useNetworkStore';
@@ -34,8 +38,15 @@ import { getEffectiveRoutes } from '../../engine/routingEngine';
 import type { DuplexMode, NetworkInterface, PortMode, Route } from '../../types/network';
 import { DeviceIcon, getCategoryAccent } from '../icons/DeviceIcon';
 import { detectVendorMode, getVendorModeLabel } from '../../engine/cli/cliTypes';
+import { getDeviceLaunchLabel, getDeviceOsLaunchMode } from '../../engine/osLaunch';
+import {
+  downloadSampleOsBundle,
+  formatBytes,
+  OS_FILE_ACCEPT,
+  OS_RUNTIME_PRESETS,
+} from '../../engine/customOsEngine';
 
-type InspectorTab = 'general' | 'interfaces' | 'services' | 'routing' | 'tools' | 'connections';
+type InspectorTab = 'general' | 'interfaces' | 'services' | 'routing' | 'tools' | 'connections' | 'os';
 
 const TABS: Array<{ id: InspectorTab; label: string }> = [
   { id: 'general', label: 'General' },
@@ -44,6 +55,7 @@ const TABS: Array<{ id: InspectorTab; label: string }> = [
   { id: 'routing', label: 'Routing' },
   { id: 'tools', label: 'Tools' },
   { id: 'connections', label: 'Links' },
+  { id: 'os', label: 'OS' },
 ];
 
 export function DeviceInspector() {
@@ -66,11 +78,17 @@ export function DeviceInspector() {
     deleteRoute,
     deleteCable,
     openCli,
+    openOsDesktop,
     openDeviceInBrowser,
     pushToast,
     logEvent,
     incrementPolicyHit,
     recordPacket,
+    osImages,
+    setOsManagerOpen,
+    uploadOsImage,
+    mountCustomOsOnDevice,
+    unmountCustomOsFromDevice,
   } = useNetworkStore();
 
   const [tab, setTab] = useState<InspectorTab>('general');
@@ -115,6 +133,7 @@ export function DeviceInspector() {
     );
   }
 
+  const isLaptopOrPc = device.category === 'Laptop' || device.category === 'PC';
   const status = deriveDeviceStatus(device, project.devices, project.cables);
   const statusColor =
     status === 'online'
@@ -145,7 +164,7 @@ export function DeviceInspector() {
     updateInterface(device.id, iface.id, {
       ip: cleanIp || undefined,
       cidr: cleanIp ? Math.max(0, Math.min(32, Number(ifCidr) || 24)) : undefined,
-      vlanId: Math.max(1, Math.min(4094, Number(ifVlan) || 1)),
+      ...(isLaptopOrPc ? {} : { vlanId: Math.max(1, Math.min(4094, Number(ifVlan) || 1)) }),
       portMode: ifMode,
       speedMbps: Math.max(0, Number(ifSpeed) || 1000),
       duplex: ifDuplex,
@@ -362,12 +381,19 @@ export function DeviceInspector() {
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => openDeviceInBrowser(device.id)}
-            title={`Open ${device.hostname} Web GUI Interface`}
-            className="h-7 px-2 rounded bg-[#2585F5]/15 hover:bg-[#2585F5] border border-[#2585F5]/40 hover:border-[#2585F5] text-[#60A5FA] hover:text-white text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer"
+            onClick={() => {
+              const mode = getDeviceOsLaunchMode(device);
+              if (mode === 'windows' || mode === 'linux' || mode === 'switch') {
+                openOsDesktop(device.id);
+              } else {
+                openDeviceInBrowser(device.id);
+              }
+            }}
+            title={`Open ${device.hostname} ${getDeviceLaunchLabel(device)}`}
+            className="h-7 px-2 rounded bg-[#2585F5]/15 hover:bg-[#2585F5] border border-[#2585F5]/40 hover:border-[#2585F5] text-[#60A5FA] hover:text-white text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
           >
             <Monitor className="w-3.5 h-3.5" />
-            GUI
+            {getDeviceLaunchLabel(device)}
           </button>
           <button
             type="button"
@@ -573,17 +599,19 @@ export function DeviceInspector() {
               <span className="text-[11.5px] font-medium text-[#94A3B8] tabular-nums">
                 {device.interfaces.length} interfaces
               </span>
-              <button
-                type="button"
-                onClick={() => setShowAddVif((v) => !v)}
-                className="h-7 px-2.5 rounded bg-[#1B2638] hover:bg-[#212E44] border border-[#29374A] text-[11px] font-medium text-[#E5E7EB] flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="w-3 h-3" />
-                Virtual Interface
-              </button>
+              {!isLaptopOrPc && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddVif((v) => !v)}
+                  className="h-7 px-2.5 rounded bg-[#1B2638] hover:bg-[#212E44] border border-[#29374A] text-[11px] font-medium text-[#E5E7EB] flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  Virtual Interface
+                </button>
+              )}
             </div>
 
-            {showAddVif && (
+            {!isLaptopOrPc && showAddVif && (
               <div className="p-2.5 rounded bg-[#1B2638] border border-[#29374A] space-y-2">
                 <div className="grid grid-cols-2 gap-2">
                   <input
@@ -662,7 +690,8 @@ export function DeviceInspector() {
                           </span>
                         </div>
                         <div className="text-[10.5px] text-[#94A3B8] font-mono tabular-nums mt-0.5">
-                          {iface.ip ? `${iface.ip}/${iface.cidr ?? 24}` : 'No IP'} · VLAN {iface.vlanId} · {iface.portMode} · {iface.speedMbps >= 1000 ? `${iface.speedMbps / 1000}G` : `${iface.speedMbps}M`} {iface.duplex}
+                          {iface.ip ? `${iface.ip}/${iface.cidr ?? 24}` : 'No IP'}
+                          {!isLaptopOrPc ? ` · VLAN ${iface.vlanId}` : ''} · {iface.portMode} · {iface.speedMbps >= 1000 ? `${iface.speedMbps / 1000}G` : `${iface.speedMbps}M`} {iface.duplex}
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
@@ -723,18 +752,20 @@ export function DeviceInspector() {
                             />
                           </div>
                         </div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          <div>
-                            <label className="text-[10px] text-[#94A3B8]">VLAN</label>
-                            <input
-                              type="number"
-                              min={1}
-                              max={4094}
-                              value={ifVlan}
-                              onChange={(e) => setIfVlan(e.target.value)}
-                              className={`${inputCls} tabular-nums h-7`}
-                            />
-                          </div>
+                        <div className={`grid ${isLaptopOrPc ? 'grid-cols-2' : 'grid-cols-3'} gap-1.5`}>
+                          {!isLaptopOrPc && (
+                            <div>
+                              <label className="text-[10px] text-[#94A3B8]">VLAN</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={4094}
+                                value={ifVlan}
+                                onChange={(e) => setIfVlan(e.target.value)}
+                                className={`${inputCls} tabular-nums h-7`}
+                              />
+                            </div>
+                          )}
                           <div>
                             <label className="text-[10px] text-[#94A3B8]">Speed</label>
                             <select
@@ -1113,6 +1144,164 @@ export function DeviceInspector() {
                 );
               })
             )}
+          </div>
+        )}
+
+        {/* OS & BOOT TAB */}
+        {tab === 'os' && (
+          <div className="space-y-3.5">
+            {/* Current Active OS Card */}
+            <div className="p-3 rounded-md bg-[#1B2638] border border-[#29374A] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <HardDrive className="w-4 h-4 text-[#60A5FA] shrink-0" />
+                  <span className="text-[12px] font-semibold text-[#E5E7EB] truncate">
+                    {device.osProfile?.customOs ? device.osProfile.customOs.name : 'Default Device OS'}
+                  </span>
+                </div>
+                <span
+                  className={`text-[10px] font-medium px-1.5 py-0.5 rounded border ${
+                    device.osProfile?.customOs
+                      ? 'bg-[#22C55E]/15 text-[#4ADE80] border-[#22C55E]/30'
+                      : 'bg-[#0B1120] text-[#94A3B8] border-[#29374A]'
+                  }`}
+                >
+                  {device.osProfile?.customOs ? 'Custom' : 'Default'}
+                </span>
+              </div>
+
+              <div className="text-[11px] font-mono text-[#94A3B8] space-y-0.5">
+                <div>Firmware/Ver: <span className="text-[#E5E7EB]">{device.firmwareVersion}</span></div>
+                <div>CLI Style: <span className="text-[#E5E7EB]">{device.cliPromptStyle}</span></div>
+                {device.osProfile?.customOs && (
+                  <>
+                    <div className="truncate">Image: <span className="text-[#60A5FA]">{device.osProfile.customOs.fileName}</span></div>
+                    <div>Size: {formatBytes(device.osProfile.customOs.fileSize)} · SHA-256: {device.osProfile.customOs.checksum.slice(0, 12)}…</div>
+                    <div className="text-[#4ADE80] pt-0.5">Tip: run <code className="font-mono">osinfo</code> in CLI</div>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = device.osProfile?.customOs?.launchMode;
+                    if (target === 'cli') {
+                      openCli(device.id);
+                      return;
+                    }
+                    const mode = getDeviceOsLaunchMode(device);
+                    if (mode === 'windows' || mode === 'linux' || mode === 'switch') {
+                      openOsDesktop(device.id);
+                    } else {
+                      openDeviceInBrowser(device.id);
+                    }
+                  }}
+                  className="flex-1 h-7 rounded bg-[#2585F5] hover:bg-[#1D72D6] text-white text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <Play className="w-3 h-3" />
+                  Launch OS
+                </button>
+                {device.osProfile?.customOs && (
+                  <button
+                    type="button"
+                    onClick={() => unmountCustomOsFromDevice(device.id)}
+                    className="h-7 px-2.5 rounded bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 border border-[#F59E0B]/30 text-[#FCD34D] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Restore
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Quick Upload */}
+            <div className="p-3 rounded-md bg-[#0B1120] border border-dashed border-[#29374A] space-y-2">
+              <div className="text-[11.5px] font-medium text-[#E5E7EB]">Upload Custom OS for {device.hostname}</div>
+              <p className="text-[10.5px] text-[#94A3B8] leading-snug">
+                Upload `.iso`, `.img`, `.bin`, `.out`, `.json` OS bundle, or `.cfg`/`.sh`/`.ps1` config. Binary images run in the selected simulated runtime.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                <label className="flex-1 h-8 rounded bg-[#2585F5]/15 hover:bg-[#2585F5] border border-[#2585F5]/40 text-[#60A5FA] hover:text-white text-[11.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+                  <Upload className="w-3.5 h-3.5" />
+                  Upload &amp; Boot OS
+                  <input
+                    type="file"
+                    accept={OS_FILE_ACCEPT}
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      void uploadOsImage(file, undefined, device).then((rec) => {
+                        if (rec) mountCustomOsOnDevice(device.id, rec);
+                      });
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setOsManagerOpen(true)}
+                  className="h-8 px-2.5 rounded bg-[#1B2638] hover:bg-[#212E44] border border-[#29374A] text-[#CBD5E1] text-[11px] font-medium cursor-pointer"
+                >
+                  Library ({osImages.length})
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={downloadSampleOsBundle}
+                className="text-[10.5px] text-[#60A5FA] hover:underline cursor-pointer"
+              >
+                Download sample custom OS bundle (.json)
+              </button>
+            </div>
+
+            {/* Uploaded OS images list */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-[#94A3B8]">
+                Saved OS Images ({osImages.length})
+              </div>
+              {osImages.length === 0 ? (
+                <div className="text-[11px] text-[#64748B] py-3 text-center bg-[#0B1120]/40 rounded border border-[#29374A]/60">
+                  No uploaded OS images yet.
+                </div>
+              ) : (
+                osImages.map((img) => {
+                  const active = device.osProfile?.customOs?.imageId === img.id;
+                  const runtimeLabel =
+                    OS_RUNTIME_PRESETS.find(
+                      (p) => p.osFamily === img.osFamily && p.cliPromptStyle === img.cliPromptStyle
+                    )?.label || img.cliPromptStyle;
+                  return (
+                    <div
+                      key={img.id}
+                      className={`p-2 rounded-md border flex items-center justify-between gap-2 ${
+                        active
+                          ? 'bg-[#22C55E]/10 border-[#22C55E]/40'
+                          : 'bg-[#1B2638] border-[#29374A]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11.5px] font-medium text-[#E5E7EB] truncate">
+                          {img.name} <span className="font-mono text-[10px] text-[#60A5FA]">v{img.version}</span>
+                        </div>
+                        <div className="text-[10px] text-[#94A3B8] truncate">
+                          {img.kind.toUpperCase()} · {formatBytes(img.fileSize)} · {runtimeLabel}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => mountCustomOsOnDevice(device.id, img)}
+                        className="h-7 px-2.5 rounded bg-[#2585F5] hover:bg-[#1D72D6] text-white text-[10.5px] font-medium shrink-0 cursor-pointer"
+                      >
+                        {active ? 'Re-boot' : 'Boot'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
         )}
       </div>

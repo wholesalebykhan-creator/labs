@@ -16,9 +16,19 @@ import { TroubleshootView } from './components/troubleshoot/TroubleshootView';
 import { PacketCaptureView } from './components/capture/PacketCaptureView';
 import { DocsView } from './components/docs/DocsView';
 import { LabHubView } from './components/home/LabHubView';
+import { CommandInstructorPanel } from './components/labs/CommandInstructorPanel';
+import { WindowsDesktopModal } from './components/os/WindowsDesktopModal';
+import { LinuxDesktopModal } from './components/os/LinuxDesktopModal';
+import { SwitchManagementModal } from './components/os/SwitchManagementModal';
+import { OsImageManagerModal } from './components/os/OsImageManagerModal';
+import { getDeviceOsLaunchMode } from './engine/osLaunch';
 
 export default function App() {
-  const { labOpened, activeTab, initPersistence, toasts, dismissToast } = useNetworkStore();
+  const { labOpened, activeTab, initPersistence, toasts, dismissToast, project, activeOsDeviceId } = useNetworkStore();
+  const activeOsDevice = activeOsDeviceId
+    ? project.devices.find((d) => d.id === activeOsDeviceId) || null
+    : null;
+  const activeOsMode = activeOsDevice ? getDeviceOsLaunchMode(activeOsDevice) : null;
 
   useEffect(() => {
     void initPersistence();
@@ -69,6 +79,7 @@ export default function App() {
           <div className="flex-1 min-w-0 flex overflow-hidden">
             <TopologyCanvas />
             <DeviceInspector />
+            <CommandInstructorPanel />
           </div>
         )}
         {activeTab === 'rack' && <RackView />}
@@ -81,6 +92,19 @@ export default function App() {
 
       <CliDrawer />
       <ProjectsModal />
+      <OsImageManagerModal />
+
+      {/* Dedicated OS Desktop & Switch Management Environments (+ live Instructor when lab is active) */}
+      {activeOsDevice && activeOsMode && (
+        <div className="fixed inset-0 z-50 flex overflow-hidden">
+          <div className="flex-1 min-w-0 relative overflow-hidden">
+            {activeOsMode === 'windows' && <WindowsDesktopModal device={activeOsDevice} embedded />}
+            {activeOsMode === 'linux' && <LinuxDesktopModal device={activeOsDevice} embedded />}
+            {activeOsMode === 'switch' && <SwitchManagementModal device={activeOsDevice} embedded />}
+          </div>
+          {project.activeLab && <CommandInstructorPanel overrideDeviceId={activeOsDevice.id} />}
+        </div>
+      )}
 
       {/* Toast Notifications */}
       {toasts.length > 0 && (

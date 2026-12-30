@@ -5,7 +5,10 @@ import type {
   Cable,
   CableType,
   CapturedPacket,
+  CustomOsImageRecord,
+  CustomOsLaunchTarget,
   Device,
+  DeviceOsProfile,
   DeviceTemplate,
   Fault,
   FaultType,
@@ -34,16 +37,20 @@ import {
   resetPacketSeq,
 } from '../engine/packetCaptureEngine';
 import {
+  deleteOsImageFromDb,
   deleteProjectFromDb,
   deleteSnapshotFromDb,
   getLastProjectId,
+  listOsImagesFromDb,
   listProjectsFromDb,
   listSnapshotsFromDb,
   loadPreferences,
+  saveOsImageToDb,
   savePreferences,
   saveProjectToDb,
   saveSnapshotToDb,
 } from '../engine/persistenceEngine';
+import { processUploadedOsFile } from '../engine/customOsEngine';
 import { validateNewCable } from '../engine/topologyEngine';
 
 interface HistorySnapshot {
@@ -71,11 +78,14 @@ interface NetworkStoreState {
   selectedCableId: string | null;
   highlightedDeviceId: string | null;
   cliDeviceId: string | null;
+  activeOsDeviceId: string | null;
   browserTargetDeviceId: string | null;
   cablingMode: boolean;
   cablingSourceId: string | null;
   cablingTargetId: string | null;
   projectsModalOpen: boolean;
+  osManagerOpen: boolean;
+  osImages: CustomOsImageRecord[];
   preferences: UIPreferences;
 
   // Simulation events & notifications
@@ -106,8 +116,28 @@ interface NetworkStoreState {
   setSelectedCable: (id: string | null) => void;
   setHighlightedDevice: (id: string | null) => void;
   openCli: (deviceId: string | null) => void;
+  openOsDesktop: (deviceId: string | null) => void;
   openDeviceInBrowser: (deviceId: string) => void;
+  patchDeviceOsProfile: (deviceId: string, patch: Partial<DeviceOsProfile>) => void;
+  recordExecutedCommand: (deviceId: string, command: string, ok: boolean) => void;
   setProjectsModalOpen: (open: boolean) => void;
+  setOsManagerOpen: (open: boolean) => void;
+  uploadOsImage: (
+    file: File,
+    overrides?: { name?: string; version?: string; presetId?: string; banner?: string; notes?: string },
+    fallbackDevice?: Device
+  ) => Promise<CustomOsImageRecord | null>;
+  deleteOsImage: (id: string) => Promise<void>;
+  mountCustomOsOnDevice: (
+    deviceId: string,
+    image: CustomOsImageRecord,
+    runtimeOverride?: {
+      osFamily: NonNullable<DeviceOsProfile['osFamily']>;
+      cliPromptStyle: DeviceTemplate['cliPromptStyle'];
+      launchMode: CustomOsLaunchTarget;
+    }
+  ) => void;
+  unmountCustomOsFromDevice: (deviceId: string) => void;
   updatePreferences: (patch: Partial<UIPreferences>) => void;
   renameProject: (name: string) => void;
   renameSavedProject: (projectId: string, name: string) => Promise<void>;
@@ -304,11 +334,14 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
   selectedCableId: null,
   highlightedDeviceId: null,
   cliDeviceId: null,
+  activeOsDeviceId: null,
   browserTargetDeviceId: null,
   cablingMode: false,
   cablingSourceId: null,
   cablingTargetId: null,
   projectsModalOpen: false,
+  osManagerOpen: false,
+  osImages: [],
   preferences: loadPreferences(),
 
   events: [
@@ -331,14 +364,16 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
   future: [],
 
   initPersistence: async () => {
-    const [savedProjects, savedSnapshots] = await Promise.all([
+    const [savedProjects, savedSnapshots, savedOsImages] = await Promise.all([
       listProjectsFromDb(),
       listSnapshotsFromDb(),
+      listOsImagesFromDb(),
     ]);
     // Do NOT auto-open any lab on startup; let the user pick or create one from the Lab Hub.
     set({
       projects: savedProjects,
       snapshots: savedSnapshots,
+      osImages: savedOsImages,
       labOpened: false,
     });
   },
@@ -451,6 +486,35 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
   setHighlightedDevice: (id) => set({ highlightedDeviceId: id }),
 
   openCli: (deviceId) => set({ cliDeviceId: deviceId }),
+
+  openOsDesktop: (deviceId) => set({ activeOsDeviceId: deviceId }),
+
+  patchDeviceOsProfile: (deviceId, patch) => {
+    const dev = get().project.devices.find((d) => d.id === deviceId);
+    if (!dev) return;
+    get().updateDevice(deviceId, {
+      osProfile: { ...(dev.osProfile || {}), ...patch },
+    });
+  },
+
+  recordExecutedCommand: (deviceId, command, ok) => {
+    const clean = command.trim();
+    if (!clean) return;
+    set((s) => {
+      if (!s.project.activeLab) return s;
+      const prev = s.project.activeLab.executedCommands || [];
+      const next = [
+        ...prev,
+        { deviceId, command: clean, ok, timestamp: new Date().toISOString() },
+      ].slice(-120);
+      return {
+        project: {
+          ...s.project,
+          activeLab: { ...s.project.activeLab, executedCommands: next },
+        },
+      };
+    });
+  },
 
   openDeviceInBrowser: (deviceId) =>
     set({
@@ -689,6 +753,7 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
       project: { ...project, devices, cables, activeLab, updatedAt: new Date().toISOString() },
       selectedDeviceId: selectedDeviceId === id ? null : selectedDeviceId,
       cliDeviceId: cliDeviceId === id ? null : cliDeviceId,
+      activeOsDeviceId: get().activeOsDeviceId === id ? null : get().activeOsDeviceId,
       isDirty: true,
     });
     get().logEvent({
@@ -1726,5 +1791,140 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
     get().updateDevice(deviceId, {
       firewallObjects: { ...dev.firewallObjects, addresses },
     });
+  },
+
+  setOsManagerOpen: (open) => set({ osManagerOpen: open }),
+
+  uploadOsImage: async (file, overrides, fallbackDevice) => {
+    try {
+      const { record, blob } = await processUploadedOsFile(file, overrides, fallbackDevice);
+      await saveOsImageToDb(record, blob);
+      set((s) => ({
+        osImages: [record, ...s.osImages.filter((x) => x.id !== record.id)],
+      }));
+      get().logEvent({
+        protocol: 'SYSTEM',
+        category: 'System',
+        sourceDeviceId: fallbackDevice?.id,
+        summary: `Uploaded OS "${record.name} v${record.version}" (${record.fileName}) to OS Library.`,
+        severity: 'success',
+      });
+      get().pushToast(
+        record.blobStored
+          ? `Uploaded OS: ${record.name}`
+          : `Saved OS metadata: ${record.name} (file > 200 MB kept as checksum/metadata)`,
+        'success'
+      );
+      return record;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to upload OS image.';
+      get().pushToast(msg, 'error');
+      return null;
+    }
+  },
+
+  deleteOsImage: async (id) => {
+    try {
+      await deleteOsImageFromDb(id);
+      set((s) => ({
+        osImages: s.osImages.filter((x) => x.id !== id),
+      }));
+      get().pushToast('Removed OS image from library', 'info');
+    } catch {
+      get().pushToast('Failed to delete OS image.', 'error');
+    }
+  },
+
+  mountCustomOsOnDevice: (deviceId, image, runtimeOverride) => {
+    const dev = get().project.devices.find((d) => d.id === deviceId);
+    if (!dev) return;
+
+    const prevProfile = dev.osProfile || {};
+    const backup = prevProfile.defaultOsBackup || {
+      firmwareVersion: dev.firmwareVersion,
+      cliPromptStyle: dev.cliPromptStyle,
+      osFamily: prevProfile.osFamily,
+    };
+
+    const osFamily = runtimeOverride?.osFamily || image.osFamily;
+    const cliPromptStyle = runtimeOverride?.cliPromptStyle || image.cliPromptStyle;
+    const launchMode = runtimeOverride?.launchMode || image.launchMode;
+
+    const mergedWinFiles =
+      image.files && (osFamily === 'windows' || osFamily === 'windows_server')
+        ? { ...(prevProfile.winFiles || {}), ...image.files }
+        : prevProfile.winFiles;
+    const mergedLinuxFs =
+      image.files && osFamily !== 'windows' && osFamily !== 'windows_server'
+        ? { ...(prevProfile.linuxFs || {}), ...image.files }
+        : prevProfile.linuxFs;
+    const mergedPackages =
+      image.packages && image.packages.length > 0
+        ? Array.from(new Set([...(prevProfile.linuxPackages || []), ...image.packages]))
+        : prevProfile.linuxPackages;
+
+    get().updateDevice(deviceId, {
+      firmwareVersion: `${image.name} ${image.version}`,
+      cliPromptStyle,
+      startupConfig: image.configText ? image.configText : dev.startupConfig,
+      osProfile: {
+        ...prevProfile,
+        osFamily,
+        winFiles: mergedWinFiles,
+        linuxFs: mergedLinuxFs,
+        linuxPackages: mergedPackages,
+        defaultOsBackup: backup,
+        customOs: {
+          imageId: image.id,
+          name: image.name,
+          version: image.version,
+          fileName: image.fileName,
+          fileSize: image.fileSize,
+          checksum: image.checksum,
+          checksumPartial: image.checksumPartial,
+          kind: image.kind,
+          osFamily,
+          cliPromptStyle,
+          launchMode,
+          banner: image.banner,
+          customCommands: image.customCommands,
+          bootedAt: new Date().toISOString(),
+        },
+      },
+    });
+
+    get().logEvent({
+      protocol: 'SYSTEM',
+      category: 'Device',
+      sourceDeviceId: deviceId,
+      summary: `Booted custom OS "${image.name} v${image.version}" (${image.fileName}) on ${dev.hostname}.`,
+      severity: 'success',
+    });
+    get().pushToast(`Booted ${image.name} on ${dev.hostname}`, 'success');
+  },
+
+  unmountCustomOsFromDevice: (deviceId) => {
+    const dev = get().project.devices.find((d) => d.id === deviceId);
+    if (!dev || !dev.osProfile?.customOs) return;
+    const backup = dev.osProfile.defaultOsBackup;
+    const nextProfile: DeviceOsProfile = { ...dev.osProfile };
+    delete nextProfile.customOs;
+    delete nextProfile.defaultOsBackup;
+    if (backup) {
+      nextProfile.osFamily = backup.osFamily;
+    }
+    get().updateDevice(deviceId, {
+      firmwareVersion: backup?.firmwareVersion || dev.firmwareVersion,
+      cliPromptStyle: backup?.cliPromptStyle || dev.cliPromptStyle,
+      osProfile: nextProfile,
+    });
+    get().logEvent({
+      protocol: 'SYSTEM',
+      category: 'Device',
+      sourceDeviceId: deviceId,
+      summary: `Restored default OS on ${dev.hostname}.`,
+      severity: 'info',
+    });
+    get().pushToast(`Restored default OS on ${dev.hostname}`, 'info');
   },
 }));

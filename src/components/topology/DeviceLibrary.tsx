@@ -9,9 +9,33 @@ interface DeviceLibraryProps {
   onAddTemplate: (template: DeviceTemplate) => void;
 }
 
+const LIB_GROUPS = [
+  { id: 'all', label: 'All' },
+  { id: 'endpoints', label: 'Endpoints' },
+  { id: 'servers', label: 'Servers' },
+  { id: 'network', label: 'Network' },
+  { id: 'security', label: 'Security' },
+  { id: 'infra', label: 'Infra' },
+] as const;
+
+type LibGroup = (typeof LIB_GROUPS)[number]['id'];
+
+function matchesGroup(cat: DeviceTemplate['category'], group: LibGroup): boolean {
+  if (group === 'all') return true;
+  if (group === 'endpoints') {
+    return ['Desktop', 'Laptop', 'Smartphone', 'Tablet', 'Smart TV', 'IoT', 'Printer', 'VoIP', 'Camera'].includes(cat);
+  }
+  if (group === 'servers') return cat === 'Server';
+  if (group === 'network') return ['Router', 'Switch', 'AP', 'Controller', 'ISP ONT', 'Cloud'].includes(cat);
+  if (group === 'security') return cat === 'Firewall';
+  if (group === 'infra') return ['UPS', 'NAS', 'SAN', 'Hypervisor', 'Load Balancer', 'NVR', 'PBX', 'Patch Panel'].includes(cat);
+  return true;
+}
+
 export function DeviceLibrary({ onAddTemplate }: DeviceLibraryProps) {
   const { preferences, updatePreferences } = useNetworkStore();
   const [query, setQuery] = useState('');
+  const [group, setGroup] = useState<LibGroup>('all');
   const [expanded, setExpanded] = useState<Record<Vendor, boolean>>({
     Fortinet: true,
     Cisco: true,
@@ -27,6 +51,7 @@ export function DeviceLibrary({ onAddTemplate }: DeviceLibraryProps) {
     for (const v of VENDOR_LIST) {
       map[v] = DEVICE_TEMPLATES.filter((t) => {
         if (t.vendor !== v) return false;
+        if (!matchesGroup(t.category, group)) return false;
         if (!q) return true;
         return (
           t.displayName.toLowerCase().includes(q) ||
@@ -37,7 +62,7 @@ export function DeviceLibrary({ onAddTemplate }: DeviceLibraryProps) {
       });
     }
     return map;
-  }, [query]);
+  }, [query, group]);
 
   const totalMatches = useMemo(
     () => VENDOR_LIST.reduce((acc, v) => acc + filteredByVendor[v].length, 0),
@@ -91,6 +116,22 @@ export function DeviceLibrary({ onAddTemplate }: DeviceLibraryProps) {
             </button>
           )}
         </div>
+        <div className="flex flex-wrap gap-1 mt-2">
+          {LIB_GROUPS.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              onClick={() => setGroup(g.id)}
+              className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium cursor-pointer transition-colors ${
+                group === g.id
+                  ? 'bg-[#2585F5] text-white'
+                  : 'bg-[#0B1120] text-[#94A3B8] hover:text-[#E5E7EB] border border-[#29374A]'
+              }`}
+            >
+              {g.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Collapsible Vendor Groups */}
@@ -98,7 +139,7 @@ export function DeviceLibrary({ onAddTemplate }: DeviceLibraryProps) {
         {VENDOR_LIST.map((vendor) => {
           const items = filteredByVendor[vendor];
           if (items.length === 0) return null;
-          const isOpen = query.trim().length > 0 || expanded[vendor];
+          const isOpen = query.trim().length > 0 || group !== 'all' || expanded[vendor];
 
           return (
             <div key={vendor} className="border-b border-[#29374A]/40 last:border-b-0">

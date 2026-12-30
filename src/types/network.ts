@@ -17,7 +17,14 @@ export type DeviceCategory =
   | 'UPS'
   | 'ISP ONT'
   | 'Load Balancer'
-  | 'IP PBX';
+  | 'IP PBX'
+  | 'Smartphone'
+  | 'Tablet'
+  | 'Smart TV'
+  | 'IoT'
+  | 'Cloud'
+  | 'SAN'
+  | 'Hypervisor';
 
 export type PowerState = 'on' | 'off' | 'rebooting';
 
@@ -338,6 +345,151 @@ export interface DeviceTemplate {
   description: string;
 }
 
+export interface AdUser {
+  username: string;
+  displayName: string;
+  ou: string;
+  groups: string[];
+  enabled: boolean;
+  passwordPolicy?: string;
+}
+
+export interface AdGroup {
+  name: string;
+  scope: 'Global' | 'Domain Local' | 'Universal';
+  members: string[];
+}
+
+export interface FileShare {
+  name: string;
+  path: string;
+  permissions: Array<{ principal: string; access: 'Read' | 'Write' | 'Deny' }>;
+}
+
+export interface DnsZoneRecord {
+  type: 'A' | 'AAAA' | 'CNAME' | 'MX' | 'PTR';
+  host: string;
+  value: string;
+  ttl: number;
+}
+
+export interface DnsZone {
+  name: string;
+  type: 'Forward' | 'Reverse';
+  records: DnsZoneRecord[];
+}
+
+export interface DhcpReservation {
+  name: string;
+  mac: string;
+  ip: string;
+}
+
+export interface DhcpExclusion {
+  startIp: string;
+  endIp: string;
+}
+
+export interface IisSite {
+  name: string;
+  port: number;
+  path: string;
+  status: 'Started' | 'Stopped';
+}
+
+export interface GpoItem {
+  name: string;
+  scope: string;
+  enabled: boolean;
+  summary: string;
+}
+
+export type CustomOsKind = 'image' | 'bundle' | 'config';
+
+export type CustomOsLaunchTarget = 'windows' | 'linux' | 'switch' | 'browser' | 'cli';
+
+export interface CustomOsImageRecord {
+  id: string;
+  name: string;
+  version: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  extension: string;
+  checksum: string;
+  checksumPartial?: boolean;
+  blobStored: boolean;
+  kind: CustomOsKind;
+  osFamily: NonNullable<DeviceOsProfile['osFamily']>;
+  cliPromptStyle: DeviceTemplate['cliPromptStyle'];
+  launchMode: CustomOsLaunchTarget;
+  banner?: string;
+  notes?: string;
+  files?: Record<string, string>;
+  packages?: string[];
+  customCommands?: Record<string, string[]>;
+  configText?: string;
+  uploadedAt: string;
+}
+
+export interface CustomOsMountInfo {
+  imageId: string;
+  name: string;
+  version: string;
+  fileName: string;
+  fileSize: number;
+  checksum: string;
+  checksumPartial?: boolean;
+  kind: CustomOsKind;
+  osFamily: NonNullable<DeviceOsProfile['osFamily']>;
+  cliPromptStyle: DeviceTemplate['cliPromptStyle'];
+  launchMode: CustomOsLaunchTarget;
+  banner?: string;
+  customCommands?: Record<string, string[]>;
+  bootedAt: string;
+}
+
+export interface DefaultOsBackup {
+  firmwareVersion: string;
+  cliPromptStyle: DeviceTemplate['cliPromptStyle'];
+  osFamily?: DeviceOsProfile['osFamily'];
+}
+
+export interface DeviceOsProfile {
+  osFamily?: 'windows' | 'windows_server' | 'linux' | 'macos' | 'chromeos' | 'ios' | 'android' | 'embedded';
+  domain?: string;
+  domainJoined?: boolean;
+  isDomainController?: boolean;
+  workgroup?: string;
+  dhcpEnabled?: boolean;
+  networkProfile?: 'Private' | 'Public' | 'Domain';
+  ipv6Enabled?: boolean;
+  ipv6Address?: string;
+  winFirewallEnabled?: boolean;
+  adOUs?: string[];
+  adUsers?: AdUser[];
+  adGroups?: AdGroup[];
+  adPasswordMinLength?: number;
+  gpoList?: GpoItem[];
+  fileShares?: FileShare[];
+  dnsZones?: DnsZone[];
+  dnsForwarders?: string[];
+  dhcpReservations?: DhcpReservation[];
+  dhcpExclusions?: DhcpExclusion[];
+  iisSites?: IisSite[];
+  winFiles?: Record<string, string>;
+  linuxFs?: Record<string, string>;
+  linuxUsers?: Array<{ username: string; uid: number; groups: string[]; home: string }>;
+  linuxPackages?: string[];
+  poeDisabledPorts?: string[];
+  portSecurityPorts?: Record<string, { enabled: boolean; maxMac: number }>;
+  stpEnabled?: boolean;
+  lldpEnabled?: boolean;
+  lagGroups?: Array<{ id: string; members: string[]; mode: string }>;
+  customOs?: CustomOsMountInfo;
+  defaultOsBackup?: DefaultOsBackup;
+}
+
 export interface Device {
   id: string;
   templateId: string;
@@ -386,6 +538,7 @@ export interface Device {
     routes: Route[];
     firewallPolicies: FirewallPolicy[];
   };
+  osProfile?: DeviceOsProfile;
 }
 
 export interface Cable {
@@ -498,6 +651,9 @@ export interface LabObjective {
   points: number;
   hint: string;
   checkKey: string;
+  targetDeviceId?: string;
+  recommendedCommands?: string[];
+  guiSteps?: string;
 }
 
 export interface LabScenario {
@@ -524,6 +680,12 @@ export interface ActiveLabState {
   completedObjectiveIds: string[];
   score: number;
   revealedHints: string[];
+  executedCommands?: Array<{
+    deviceId: string;
+    command: string;
+    ok: boolean;
+    timestamp: string;
+  }>;
 }
 
 export interface ProjectSnapshot {
@@ -559,12 +721,15 @@ export type AppTab =
   | 'capture'
   | 'docs';
 
+export type LearningMode = 'beginner' | 'intermediate' | 'expert';
+
 export interface UIPreferences {
   showGrid: boolean;
   snapToGrid: boolean;
   showTrafficAnimation: boolean;
   showMinimap: boolean;
   libraryOpen: boolean;
+  learningMode?: LearningMode;
 }
 
 export interface PingResult {
@@ -640,6 +805,15 @@ export interface CliCommandResult {
   echoPrompt?: string;
   nextSession?: Record<string, unknown>;
   mutations?: Array<Record<string, unknown>>;
+  streamPing?: {
+    target: string;
+    bytes: number;
+    timeoutMs: number;
+    resolveHostname?: boolean;
+    ipv6?: boolean;
+    resolvedLabel?: string;
+    targetIp?: string;
+  };
   mutation?: {
     kind: 'toggle_interface' | 'set_device_power' | 'toggle_service';
     interfaceId?: string;

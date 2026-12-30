@@ -1,5 +1,5 @@
-import type { Cable, Device, FirewallPolicy, VLAN } from '../../types/network';
-import { cidrToMask, isValidIPv4, maskToCidr } from '../ipUtils';
+import type { Cable, Device, DhcpServerConfig, FirewallPolicy, VLAN } from '../../types/network';
+import { cidrToMask, getNetworkAddress, isValidIPv4, maskToCidr } from '../ipUtils';
 import { buildArpTable } from '../layer3Engine';
 import { simulatePing, simulateTraceroute } from '../networkEngine';
 import { getEffectiveRoutes } from '../routingEngine';
@@ -91,17 +91,130 @@ export function executeFortiGate(
 
     if (section === 'system interface') {
       const target = resolveInterface(key, device.interfaces).iface;
-      if (!target) return;
+      const isNew = Boolean(draft.isNew) || !target;
+      if (isNew) {
+        const ip = typeof draft.ip === 'string' ? draft.ip : '';
+        const cidr = typeof draft.cidr === 'number' ? draft.cidr : 24;
+        const vlanId = typeof draft.vlanid === 'number' && draft.vlanid >= 1 && draft.vlanid <= 4094 ? draft.vlanid : 10;
+        const roleRaw = typeof draft.role === 'string' ? draft.role.toUpperCase() : 'LAN';
+        const role = (['WAN', 'LAN', 'DMZ', 'MGMT', 'UNDEFINED'].includes(roleRaw)
+          ? (roleRaw === 'UNDEFINED' ? 'Undefined' : roleRaw)
+          : 'LAN') as 'WAN' | 'LAN' | 'DMZ' | 'MGMT' | 'Undefined';
+        const parentIf = typeof draft.interface === 'string' ? draft.interface : 'x1';
+        const description =
+          typeof draft.description === 'string' && draft.description
+            ? draft.description
+            : typeof draft.alias === 'string' && draft.alias
+            ? draft.alias
+            : `VLAN ${vlanId} (${parentIf})`;
+        mutations.push({
+          kind: 'add_virtual_interface',
+          iface: {
+            name: key,
+            alias: typeof draft.alias === 'string' ? draft.alias : '',
+            role,
+            allowAccess: Array.isArray(draft.allowaccess) ? draft.allowaccess : ['ping', 'https', 'ssh'],
+            dhcpMode: 'Static',
+            type: 'virtual',
+            enabled: typeof draft.status === 'string' ? draft.status === 'up' : true,
+            ip: ip || undefined,
+            cidr: ip ? cidr : undefined,
+            vlanId,
+            portMode: 'trunk',
+            speedMbps: 10000,
+            duplex: 'full',
+            description,
+            isVirtual: true,
+          },
+        });
+        if (ip && isValidIPv4(ip)) {
+          const subnet = `${getNetworkAddress(ip, cidr)}/${cidr}`;
+          mutations.push({
+            kind: 'upsert_vlan',
+            vlan: {
+              id: vlanId,
+              name: (typeof draft.alias === 'string' && draft.alias) || key.toUpperCase(),
+              subnet,
+              gateway: ip,
+              description,
+            },
+          });
+        }
+        mutations.push({
+          kind: 'log_event',
+          protocol: 'SYSTEM',
+          category: 'Interface',
+          summary: `Created VLAN interface ${key} (VLAN ${vlanId}${ip ? `, ${ip}/${cidr}` : ''}) via CLI.`,
+          severity: 'success',
+        });
+        return;
+      }
       const patch: Record<string, unknown> = {};
       if (typeof draft.ip === 'string') patch.ip = draft.ip;
       if (typeof draft.cidr === 'number') patch.cidr = draft.cidr;
       if (typeof draft.status === 'string') patch.enabled = draft.status === 'up';
       if (typeof draft.alias === 'string') patch.alias = draft.alias;
       if (typeof draft.vlanid === 'number') patch.vlanId = draft.vlanid;
+      if (typeof draft.description === 'string') patch.description = draft.description;
       if (Array.isArray(draft.allowaccess)) patch.allowAccess = draft.allowaccess;
       if (Object.keys(patch).length > 0) {
         mutations.push({ kind: 'update_interface', interfaceId: target.id, patch });
       }
+    } else if (section === 'system dhcp server') {
+      const ifaceName = typeof draft.interface === 'string' ? draft.interface : '';
+      const matchedIf = ifaceName ? resolveInterface(ifaceName, device.interfaces).iface : undefined;
+      const gateway =
+        typeof draft['default-gateway'] === 'string' && draft['default-gateway']
+          ? draft['default-gateway']
+          : matchedIf?.ip || '';
+      const netmask =
+        typeof draft.netmask === 'string' && draft.netmask
+          ? draft.netmask
+          : matchedIf?.cidr
+          ? cidrToMask(matchedIf.cidr)
+          : '255.255.255.0';
+      const rangeStart = typeof draft['start-ip'] === 'string' ? draft['start-ip'] : '';
+      const rangeEnd = typeof draft['end-ip'] === 'string' ? draft['end-ip'] : '';
+      if (!ifaceName || !rangeStart || !rangeEnd) return;
+      const vlanId =
+        typeof draft.vlanid === 'number' && draft.vlanid > 0
+          ? draft.vlanid
+          : matchedIf?.vlanId || 1;
+      const leaseRaw = Number(draft['lease-time'] ?? 24);
+      const leaseTimeHours = Number.isFinite(leaseRaw) && leaseRaw > 0
+        ? leaseRaw > 1000
+          ? Math.max(1, Math.round(leaseRaw / 3600))
+          : leaseRaw
+        : 24;
+      const enabled = draft.status !== 'disable';
+      const scope: DhcpServerConfig = {
+        id: String(key),
+        interfaceName: matchedIf?.name || ifaceName,
+        vlanId,
+        gateway: gateway || rangeStart,
+        netmask,
+        rangeStart,
+        rangeEnd,
+        dnsServer:
+          typeof draft['dns-server1'] === 'string' && draft['dns-server1']
+            ? draft['dns-server1']
+            : typeof draft['dns-server'] === 'string' && draft['dns-server']
+            ? draft['dns-server']
+            : device.dnsServer || '8.8.8.8',
+        leaseTimeHours,
+        enabled,
+      };
+      mutations.push({ kind: 'upsert_dhcp_scope', scope });
+      if (enabled) {
+        mutations.push({ kind: 'toggle_service', serviceName: 'DHCP', enabled: true });
+      }
+      mutations.push({
+        kind: 'log_event',
+        protocol: 'DHCP',
+        category: 'DHCP',
+        summary: `Configured DHCP server #${scope.id} on ${scope.interfaceName} (${scope.rangeStart} - ${scope.rangeEnd}) via CLI.`,
+        severity: 'success',
+      });
     } else if (section === 'firewall policy') {
       const polNum = Number(key);
       const existing = device.firewallPolicies.find(
@@ -178,6 +291,15 @@ export function executeFortiGate(
     }
 
     if (t0 === 'end') {
+      if (editingKey && session.fortiDraft?._inIpRange) {
+        const nextDraft = { ...session.fortiDraft };
+        delete nextDraft._inIpRange;
+        return {
+          lines: [],
+          nextSession: { ...session, fortiDraft: nextDraft },
+          mutations,
+        };
+      }
       if (editingKey) commitDraft(session.fortiStack, session.fortiDraft);
       return {
         lines: [],
@@ -187,12 +309,43 @@ export function executeFortiGate(
     }
 
     if (t0 === 'next' && editingKey) {
+      if (session.fortiDraft?._inIpRange) {
+        return { lines: [], nextSession: session, mutations };
+      }
       commitDraft(session.fortiStack, session.fortiDraft);
       return {
         lines: [],
         nextSession: { ...session, fortiStack: [section], fortiDraft: null },
         mutations,
       };
+    }
+
+    // Nested `config ip-range` inside `config system dhcp server` -> `edit <id>`
+    if (t0 === 'config' && section === 'system dhcp server' && editingKey) {
+      const sub = tokens.slice(1).join(' ').toLowerCase();
+      if (sub.startsWith('ip-range')) {
+        return {
+          lines: [],
+          nextSession: {
+            ...session,
+            fortiDraft: { ...(session.fortiDraft || {}), _inIpRange: true },
+          },
+          mutations,
+        };
+      }
+    }
+
+    if (t0 === 'edit' && editingKey && session.fortiDraft?._inIpRange) {
+      return { lines: [], nextSession: session, mutations };
+    }
+
+    if (t0 === 'delete' && session.fortiStack.length === 1 && section === 'system dhcp server') {
+      const delId = tokens[1] ? stripQuotes(tokens[1]) : '';
+      if (!delId) {
+        return { isError: true, lines: ['Command fail. Missing DHCP server id.'], nextSession: session, mutations };
+      }
+      mutations.push({ kind: 'delete_dhcp_scope', scopeId: delId });
+      return { lines: [`Deleted DHCP server entry '${delId}'.`], nextSession: session, mutations };
     }
 
     if (t0 === 'edit' && session.fortiStack.length === 1) {
@@ -203,10 +356,25 @@ export function executeFortiGate(
       if (section === 'system interface') {
         const iface = resolveInterface(entryName, device.interfaces).iface;
         if (!iface) {
+          const digits = entryName.match(/(\d+)/);
+          const inferredVlan = digits ? Math.min(4094, Math.max(1, Number(digits[1]))) : 10;
           return {
-            isError: true,
-            lines: [`entry "${entryName}" not found in system.interface`],
-            nextSession: session,
+            lines: [`new entry '${entryName}' added`],
+            nextSession: {
+              ...session,
+              fortiStack: [section, entryName],
+              fortiDraft: {
+                isNew: true,
+                ip: '',
+                cidr: 24,
+                status: 'up',
+                alias: '',
+                interface: 'x1',
+                role: 'LAN',
+                vlanid: inferredVlan,
+                allowaccess: ['ping', 'https', 'ssh'],
+              },
+            },
             mutations,
           };
         }
@@ -216,12 +384,51 @@ export function executeFortiGate(
             ...session,
             fortiStack: [section, iface.name],
             fortiDraft: {
+              isNew: false,
               ip: iface.ip || '',
               cidr: iface.cidr ?? 24,
               status: iface.enabled ? 'up' : 'down',
               alias: iface.alias || '',
               vlanid: iface.vlanId,
               allowaccess: iface.allowAccess ? [...iface.allowAccess] : ['ping', 'https', 'ssh'],
+            },
+          },
+          mutations,
+        };
+      }
+      if (section === 'system dhcp server') {
+        const existingScope = (device.dhcpScopes || []).find((sc) => sc.id === entryName);
+        if (existingScope) {
+          return {
+            lines: [`editing '${entryName}'`],
+            nextSession: {
+              ...session,
+              fortiStack: [section, entryName],
+              fortiDraft: {
+                interface: existingScope.interfaceName,
+                vlanid: existingScope.vlanId,
+                'default-gateway': existingScope.gateway,
+                netmask: existingScope.netmask,
+                'start-ip': existingScope.rangeStart,
+                'end-ip': existingScope.rangeEnd,
+                'dns-server1': existingScope.dnsServer,
+                'lease-time': existingScope.leaseTimeHours,
+                status: existingScope.enabled ? 'enable' : 'disable',
+              },
+            },
+            mutations,
+          };
+        }
+        return {
+          lines: [`new entry '${entryName}' added`],
+          nextSession: {
+            ...session,
+            fortiStack: [section, entryName],
+            fortiDraft: {
+              netmask: '255.255.255.0',
+              'dns-server1': device.dnsServer || '8.8.8.8',
+              'lease-time': 24,
+              status: 'enable',
             },
           },
           mutations,
@@ -272,7 +479,31 @@ export function executeFortiGate(
       } else if (key === 'allowaccess') {
         draft.allowaccess = tokens.slice(2).map(stripQuotes);
       } else if (key === 'vlanid') {
-        draft.vlanid = Number(tokens[2]);
+        const vid = Number(tokens[2]);
+        if (!Number.isInteger(vid) || vid < 1 || vid > 4094) {
+          return { isError: true, lines: ['node_check_object fail! for vlanid — use 1 to 4094'], nextSession: session, mutations };
+        }
+        draft.vlanid = vid;
+      } else if (key === 'start-ip' && tokens[3]?.toLowerCase() === 'end-ip' && tokens[4]) {
+        const sIp = stripQuotes(tokens[2]);
+        const eIp = stripQuotes(tokens[4]);
+        if (!isValidIPv4(sIp) || !isValidIPv4(eIp)) {
+          return { isError: true, lines: ['node_check_object fail! for start-ip/end-ip — invalid IP address'], nextSession: session, mutations };
+        }
+        draft['start-ip'] = sIp;
+        draft['end-ip'] = eIp;
+      } else if (key === 'default-gateway' || key === 'start-ip' || key === 'end-ip' || key === 'dns-server1' || key === 'dns-server') {
+        const addr = stripQuotes(tokens[2]);
+        if (!isValidIPv4(addr)) {
+          return { isError: true, lines: [`node_check_object fail! for ${key} — invalid IP address`], nextSession: session, mutations };
+        }
+        draft[key] = addr;
+      } else if (key === 'netmask') {
+        const mask = stripQuotes(tokens[2]);
+        if (!isValidSubnetMask(mask)) {
+          return { isError: true, lines: ['node_check_object fail! for netmask — invalid subnet mask'], nextSession: session, mutations };
+        }
+        draft.netmask = mask;
       } else {
         draft[key] = stripQuotes(tokens.slice(2).join(' '));
       }
@@ -449,9 +680,13 @@ export function executeFortiGate(
             `config system dhcp server`,
             `    edit ${sc.id}`,
             `        set interface "${sc.interfaceName}"`,
+            `        set vlanid ${sc.vlanId}`,
             `        set default-gateway ${sc.gateway}`,
             `        set netmask ${sc.netmask}`,
-            `        set start-ip ${sc.rangeStart} end-ip ${sc.rangeEnd}`,
+            `        set start-ip ${sc.rangeStart}`,
+            `        set end-ip ${sc.rangeEnd}`,
+            `        set dns-server1 ${sc.dnsServer}`,
+            `        set status ${sc.enabled ? 'enable' : 'disable'}`,
             `    next`,
             `end`,
           ]),

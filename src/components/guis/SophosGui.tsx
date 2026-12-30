@@ -21,6 +21,7 @@ import {
 } from '../../engine/firewallEngine';
 import { getEffectiveRoutes } from '../../engine/routingEngine';
 import { exportProjectJson } from '../../engine/persistenceEngine';
+import { isValidIPv4 } from '../../engine/ipUtils';
 import type { Device, FirewallPolicy } from '../../types/network';
 
 type SophosSection =
@@ -335,15 +336,60 @@ export function SophosGui({ device }: { device: Device }) {
               ))}
             </div>
             {cfgTab === 'interfaces' && (
-              <div className="rounded-lg border border-[#29374A] bg-[#111827] overflow-hidden">
+              <div className="rounded-lg border border-[#29374A] bg-[#111827] overflow-x-auto">
                 <table className="w-full text-left text-[12px]">
-                  <thead className="bg-[#1B2638] text-[#94A3B8] text-[11px]"><tr><th className="py-2 px-3">Port</th><th className="py-2 px-3">IP/CIDR</th><th className="py-2 px-3">VLAN</th><th className="py-2 px-3">State</th></tr></thead>
+                  <thead className="bg-[#1B2638] text-[#94A3B8] text-[11px]">
+                    <tr><th className="py-2 px-3">Port</th><th className="py-2 px-3">IPv4 Address</th><th className="py-2 px-3">CIDR</th><th className="py-2 px-3">VLAN</th><th className="py-2 px-3">State</th></tr>
+                  </thead>
                   <tbody className="divide-y divide-[#29374A]/60">
-                    {device.interfaces.map((i) => (
+                    {device.interfaces.filter((i) => i.type !== 'power').map((i) => (
                       <tr key={i.id}>
                         <td className="py-2 px-3 font-mono font-semibold">{i.name}</td>
-                        <td className="py-2 px-3 font-mono text-[#38BDF8]">{i.ip ? `${i.ip}/${i.cidr ?? 24}` : 'Unassigned'}</td>
-                        <td className="py-2 px-3 font-mono">{i.vlanId}</td>
+                        <td className="py-2 px-3">
+                          <input
+                            key={`${i.id}-${i.ip || ''}`}
+                            defaultValue={i.ip || ''}
+                            placeholder="Unassigned"
+                            onBlur={(e) => {
+                              const val = e.target.value.trim();
+                              if (val && !isValidIPv4(val)) {
+                                pushToast(`Invalid IPv4 address for ${i.name}`, 'error');
+                                e.target.value = i.ip || '';
+                                return;
+                              }
+                              updateInterface(device.id, i.id, { ip: val || undefined });
+                            }}
+                            className="h-7 w-36 px-2 rounded bg-[#0B1120] border border-[#29374A] font-mono text-[11.5px] text-[#38BDF8] outline-none"
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            key={`${i.id}-cidr-${i.cidr ?? 24}`}
+                            type="number"
+                            min={1}
+                            max={32}
+                            defaultValue={i.cidr ?? 24}
+                            onBlur={(e) => {
+                              const c = Number(e.target.value);
+                              if (c >= 1 && c <= 32) updateInterface(device.id, i.id, { cidr: c });
+                            }}
+                            className="h-7 w-16 px-2 rounded bg-[#0B1120] border border-[#29374A] font-mono text-[11.5px] text-[#E5E7EB] outline-none"
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            key={`${i.id}-vlan-${i.vlanId}`}
+                            type="number"
+                            min={1}
+                            max={4094}
+                            defaultValue={i.vlanId}
+                            onBlur={(e) => {
+                              const v = Number(e.target.value);
+                              if (v >= 1 && v <= 4094) updateInterface(device.id, i.id, { vlanId: v });
+                            }}
+                            className="h-7 w-16 px-2 rounded bg-[#0B1120] border border-[#29374A] font-mono text-[11.5px] text-[#E5E7EB] outline-none"
+                          />
+                        </td>
                         <td className="py-2 px-3">
                           <button type="button" onClick={() => updateInterface(device.id, i.id, { enabled: !i.enabled })} className="text-[11px] underline cursor-pointer">
                             {i.enabled ? 'Enabled' : 'Disabled'}

@@ -20,6 +20,7 @@ import { CommandInstructorPanel } from './components/labs/CommandInstructorPanel
 import { WindowsDesktopModal } from './components/os/WindowsDesktopModal';
 import { LinuxDesktopModal } from './components/os/LinuxDesktopModal';
 import { SwitchManagementModal } from './components/os/SwitchManagementModal';
+import { CustomHtmlDeviceModal } from './components/os/CustomHtmlDeviceModal';
 import { OsImageManagerModal } from './components/os/OsImageManagerModal';
 import { getDeviceOsLaunchMode } from './engine/osLaunch';
 
@@ -101,6 +102,7 @@ export default function App() {
             {activeOsMode === 'windows' && <WindowsDesktopModal device={activeOsDevice} embedded />}
             {activeOsMode === 'linux' && <LinuxDesktopModal device={activeOsDevice} embedded />}
             {activeOsMode === 'switch' && <SwitchManagementModal device={activeOsDevice} embedded />}
+            {activeOsMode === 'html' && <CustomHtmlDeviceModal device={activeOsDevice} embedded />}
           </div>
           {project.activeLab && <CommandInstructorPanel overrideDeviceId={activeOsDevice.id} />}
         </div>

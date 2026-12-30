@@ -1,10 +1,12 @@
 import type { Device } from '../types/network';
 
-export type DeviceOsLaunchMode = 'windows' | 'linux' | 'switch' | 'browser';
+export type DeviceOsLaunchMode = 'windows' | 'linux' | 'switch' | 'browser' | 'html';
 
 export function getDeviceOsLaunchMode(device: Device): DeviceOsLaunchMode {
+  if (device.osProfile?.customHtml?.content) return 'html';
   const custom = device.osProfile?.customOs;
   if (custom) {
+    if (custom.launchMode === 'html') return 'html';
     if (custom.launchMode === 'windows') return 'windows';
     if (custom.launchMode === 'linux') return 'linux';
     if (custom.launchMode === 'switch') return 'switch';
@@ -21,8 +23,9 @@ export function getDeviceOsLaunchMode(device: Device): DeviceOsLaunchMode {
 }
 
 export function getDeviceLaunchLabel(device: Device): string {
-  const custom = device.osProfile?.customOs;
   const mode = getDeviceOsLaunchMode(device);
+  if (mode === 'html') return 'Open UI';
+  const custom = device.osProfile?.customOs;
   if (custom) {
     if (mode === 'windows') return 'Custom Win';
     if (mode === 'linux') return 'Custom OS';

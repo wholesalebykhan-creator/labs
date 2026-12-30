@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Plus, Search, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { DEVICE_TEMPLATES, VENDOR_LIST } from '../../data/deviceTemplates';
-import type { DeviceTemplate, Vendor } from '../../types/network';
+import type { CustomOsImageRecord, DeviceLibrarySection, DeviceTemplate, Vendor } from '../../types/network';
 import { useNetworkStore } from '../../store/useNetworkStore';
 import { DeviceIcon, getCategoryAccent } from '../icons/DeviceIcon';
+import { buildTemplateFromOsImage, DEVICE_LIBRARY_SECTIONS } from '../../engine/customOsEngine';
+import { SelectDeviceSectionModal } from '../os/SelectDeviceSectionModal';
 
 interface DeviceLibraryProps {
   onAddTemplate: (template: DeviceTemplate) => void;
@@ -23,17 +25,27 @@ type LibGroup = (typeof LIB_GROUPS)[number]['id'];
 function matchesGroup(cat: DeviceTemplate['category'], group: LibGroup): boolean {
   if (group === 'all') return true;
   if (group === 'endpoints') {
-    return ['Desktop', 'Laptop', 'Smartphone', 'Tablet', 'Smart TV', 'IoT', 'Printer', 'VoIP', 'Camera'].includes(cat);
+    return ['PC', 'Desktop', 'Laptop', 'Smartphone', 'Tablet', 'Smart TV', 'IoT', 'Printer', 'VoIP', 'IP Phone', 'Camera'].includes(cat);
   }
   if (group === 'servers') return cat === 'Server';
-  if (group === 'network') return ['Router', 'Switch', 'AP', 'Controller', 'ISP ONT', 'Cloud'].includes(cat);
+  if (group === 'network') return ['Router', 'Switch', 'AP', 'Wireless AP', 'Controller', 'ISP ONT', 'Cloud'].includes(cat);
   if (group === 'security') return cat === 'Firewall';
-  if (group === 'infra') return ['UPS', 'NAS', 'SAN', 'Hypervisor', 'Load Balancer', 'NVR', 'PBX', 'Patch Panel'].includes(cat);
+  if (group === 'infra') return ['UPS', 'NAS', 'SAN', 'Hypervisor', 'Load Balancer', 'NVR', 'PBX', 'IP PBX', 'Patch Panel'].includes(cat);
   return true;
 }
 
 export function DeviceLibrary({ onAddTemplate }: DeviceLibraryProps) {
-  const { preferences, updatePreferences } = useNetworkStore();
+  const {
+    preferences,
+    updatePreferences,
+    osImages,
+    uploadOsImage,
+    deleteOsImage,
+    createDeviceFromOsImage,
+    pushToast,
+  } = useNetworkStore();
+  const htmlInputRef = useRef<HTMLInputElement>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [query, setQuery] = useState('');
   const [group, setGroup] = useState<LibGroup>('all');
   const [expanded, setExpanded] = useState<Record<Vendor, boolean>>({
@@ -64,9 +76,25 @@ export function DeviceLibrary({ onAddTemplate }: DeviceLibraryProps) {
     return map;
   }, [query, group]);
 
+  const customEntries = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return osImages
+      .filter((img) => {
+        const sec: DeviceLibrarySection = img.librarySection || (img.kind === 'html' ? 'servers' : 'infra');
+        if (group !== 'all' && sec !== group) return false;
+        if (!q) return true;
+        return (
+          img.name.toLowerCase().includes(q) ||
+          img.fileName.toLowerCase().includes(q) ||
+          sec.includes(q)
+        );
+      })
+      .map((img) => ({ img, tpl: buildTemplateFromOsImage(img) }));
+  }, [osImages, query, group]);
+
   const totalMatches = useMemo(
-    () => VENDOR_LIST.reduce((acc, v) => acc + filteredByVendor[v].length, 0),
-    [filteredByVendor]
+    () => VENDOR_LIST.reduce((acc, v) => acc + filteredByVendor[v].length, 0) + customEntries.length,
+    [filteredByVendor, customEntries.length]
   );
 
   if (!preferences.libraryOpen) return null;
@@ -91,6 +119,35 @@ export function DeviceLibrary({ onAddTemplate }: DeviceLibraryProps) {
           className="w-6 h-6 rounded flex items-center justify-center text-[#94A3B8] hover:text-[#E5E7EB] hover:bg-[#1B2638] cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Quick Upload HTML Device */}
+      <div className="px-2.5 pt-2.5">
+        <input
+          ref={htmlInputRef}
+          type="file"
+          accept=".html,.htm"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (!file) return;
+            if (!/\.html?$/i.test(file.name)) {
+              pushToast('Please select an .html or .htm file.', 'error');
+              return;
+            }
+            setPendingFile(file);
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => htmlInputRef.current?.click()}
+          title="Upload an .html file, choose its library section, and add it as a new device"
+          className="w-full h-8 px-2.5 rounded-md bg-[#2585F5]/15 hover:bg-[#2585F5] border border-[#2585F5]/40 text-[#60A5FA] hover:text-white text-[11.5px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+        >
+          <Upload className="w-3.5 h-3.5" />
+          Upload HTML Device
         </button>
       </div>
 
@@ -134,8 +191,67 @@ export function DeviceLibrary({ onAddTemplate }: DeviceLibraryProps) {
         </div>
       </div>
 
-      {/* Collapsible Vendor Groups */}
+      {/* Collapsible Vendor Groups + Custom Uploaded Devices */}
       <div className="flex-1 overflow-y-auto py-1">
+        {customEntries.length > 0 && (
+          <div className="border-b border-[#29374A]/60 bg-[#2585F5]/5">
+            <div className="px-3 py-2 flex items-center justify-between">
+              <span className="text-[11.5px] font-semibold text-[#60A5FA]">
+                Custom Uploaded
+              </span>
+              <span className="text-[11px] text-[#60A5FA]/80 tabular-nums">
+                {customEntries.length}
+              </span>
+            </div>
+            <div className="px-2 pb-2 space-y-1">
+              {customEntries.map(({ img, tpl }: { img: CustomOsImageRecord; tpl: DeviceTemplate }) => {
+                const secLabel =
+                  DEVICE_LIBRARY_SECTIONS.find((s) => s.id === (img.librarySection || 'servers'))?.label || 'Servers';
+                return (
+                  <div
+                    key={img.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-corpnet-custom-os', img.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onClick={() => createDeviceFromOsImage(img, { openImmediately: img.kind === 'html' })}
+                    title={`${img.name} (${img.fileName}) · Section: ${secLabel}\nClick or drag onto canvas to add.`}
+                    className="group flex items-center gap-2 px-2 py-1.5 rounded-md border border-[#2585F5]/20 bg-[#1B2638]/70 hover:border-[#2585F5] hover:bg-[#1B2638] cursor-grab active:cursor-grabbing transition-colors"
+                  >
+                    <div
+                      className={`w-7 h-7 rounded flex items-center justify-center shrink-0 ${getCategoryAccent(
+                        tpl.category
+                      )}`}
+                    >
+                      <DeviceIcon category={tpl.category} className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[12px] font-medium text-[#E5E7EB] truncate">
+                        {img.name}
+                      </div>
+                      <div className="text-[10px] text-[#94A3B8] truncate">
+                        {secLabel} · {img.kind.toUpperCase()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteOsImage(img.id);
+                      }}
+                      title="Remove custom device from library"
+                      className="w-6 h-6 rounded flex items-center justify-center text-[#64748B] hover:text-[#F87171] hover:bg-[#0B1120] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {VENDOR_LIST.map((vendor) => {
           const items = filteredByVendor[vendor];
           if (items.length === 0) return null;
@@ -203,6 +319,31 @@ export function DeviceLibrary({ onAddTemplate }: DeviceLibraryProps) {
           </div>
         )}
       </div>
+
+      <SelectDeviceSectionModal
+        file={pendingFile}
+        onCancel={() => setPendingFile(null)}
+        onConfirm={(choice) => {
+          const fileToUpload = pendingFile;
+          setPendingFile(null);
+          if (!fileToUpload) return;
+          void uploadOsImage(fileToUpload, {
+            name: choice.name,
+            presetId: choice.presetId,
+            librarySection: choice.section,
+            deviceCategory: choice.category,
+          }).then((rec) => {
+            if (!rec) return;
+            setGroup(choice.section);
+            if (choice.placeOnCanvasNow) {
+              createDeviceFromOsImage(rec, {
+                category: choice.category,
+                openImmediately: rec.kind === 'html',
+              });
+            }
+          });
+        }}
+      />
     </aside>
   );
 }

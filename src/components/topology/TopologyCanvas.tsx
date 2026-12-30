@@ -40,6 +40,8 @@ export function TopologyCanvas() {
     deleteSelected,
     openOsDesktop,
     openDeviceInBrowser,
+    osImages,
+    createDeviceFromOsImage,
   } = useNetworkStore();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -121,11 +123,8 @@ export function TopologyCanvas() {
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
-    const templateId = e.dataTransfer.getData('application/x-corpnet-template');
-    if (!templateId) return;
-    const tpl = DEVICE_TEMPLATES.find((t) => t.templateId === templateId);
     const el = containerRef.current;
-    if (!tpl || !el) return;
+    if (!el) return;
     const rect = el.getBoundingClientRect();
     let x = (e.clientX - rect.left - pan.x) / zoom - NODE_W / 2;
     let y = (e.clientY - rect.top - pan.y) / zoom - NODE_H / 2;
@@ -133,6 +132,23 @@ export function TopologyCanvas() {
       x = Math.round(x / GRID_STEP) * GRID_STEP;
       y = Math.round(y / GRID_STEP) * GRID_STEP;
     }
+
+    const customOsId = e.dataTransfer.getData('application/x-corpnet-custom-os');
+    if (customOsId) {
+      const img = osImages.find((item) => item.id === customOsId);
+      if (img) {
+        createDeviceFromOsImage(img, {
+          position: { x, y },
+          openImmediately: img.kind === 'html',
+        });
+      }
+      return;
+    }
+
+    const templateId = e.dataTransfer.getData('application/x-corpnet-template');
+    if (!templateId) return;
+    const tpl = DEVICE_TEMPLATES.find((t) => t.templateId === templateId);
+    if (!tpl) return;
     addDeviceFromTemplate(tpl, { x: Math.round(x), y: Math.round(y) });
   };
 
@@ -470,13 +486,13 @@ export function TopologyCanvas() {
                     e.stopPropagation();
                     if (cablingMode) return;
                     const mode = getDeviceOsLaunchMode(device);
-                    if (mode === 'windows' || mode === 'linux' || mode === 'switch') {
+                    if (mode === 'windows' || mode === 'linux' || mode === 'switch' || mode === 'html') {
                       openOsDesktop(device.id);
                     } else {
                       openDeviceInBrowser(device.id);
                     }
                   }}
-                  title={`${device.hostname} (${device.model}) — Double-click to open ${getDeviceOsLaunchMode(device) === 'windows' ? 'Windows Desktop' : getDeviceOsLaunchMode(device) === 'linux' ? 'Linux Desktop' : getDeviceOsLaunchMode(device) === 'switch' ? 'Switch Management GUI' : 'Web GUI'}`}
+                  title={`${device.hostname} (${device.model}) — Double-click to open ${getDeviceOsLaunchMode(device) === 'html' ? 'Uploaded HTML Design' : getDeviceOsLaunchMode(device) === 'windows' ? 'Windows Desktop' : getDeviceOsLaunchMode(device) === 'linux' ? 'Linux Desktop' : getDeviceOsLaunchMode(device) === 'switch' ? 'Switch Management GUI' : 'Web GUI'}`}
                   style={{
                     position: 'absolute',
                     left: device.position.x,

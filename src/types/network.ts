@@ -404,9 +404,21 @@ export interface GpoItem {
   summary: string;
 }
 
-export type CustomOsKind = 'image' | 'bundle' | 'config';
+export type CustomOsKind = 'image' | 'bundle' | 'config' | 'html';
 
-export type CustomOsLaunchTarget = 'windows' | 'linux' | 'switch' | 'browser' | 'cli';
+export type CustomOsLaunchTarget = 'windows' | 'linux' | 'switch' | 'browser' | 'cli' | 'html';
+
+export type DeviceLibrarySection = 'endpoints' | 'servers' | 'network' | 'security' | 'infra';
+
+export interface CustomHtmlDesign {
+  fileName: string;
+  title: string;
+  fileSize: number;
+  checksum: string;
+  content: string;
+  uploadedAt: string;
+  imageId?: string;
+}
 
 export interface CustomOsImageRecord {
   id: string;
@@ -423,6 +435,9 @@ export interface CustomOsImageRecord {
   osFamily: NonNullable<DeviceOsProfile['osFamily']>;
   cliPromptStyle: DeviceTemplate['cliPromptStyle'];
   launchMode: CustomOsLaunchTarget;
+  deviceCategory?: DeviceCategory;
+  librarySection?: DeviceLibrarySection;
+  htmlContent?: string;
   banner?: string;
   notes?: string;
   files?: Record<string, string>;
@@ -487,6 +502,7 @@ export interface DeviceOsProfile {
   lldpEnabled?: boolean;
   lagGroups?: Array<{ id: string; members: string[]; mode: string }>;
   customOs?: CustomOsMountInfo;
+  customHtml?: CustomHtmlDesign;
   defaultOsBackup?: DefaultOsBackup;
 }
 

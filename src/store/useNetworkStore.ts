@@ -8,6 +8,8 @@ import type {
   CustomOsImageRecord,
   CustomOsLaunchTarget,
   Device,
+  DeviceCategory,
+  DeviceLibrarySection,
   DeviceOsProfile,
   DeviceTemplate,
   Fault,
@@ -50,7 +52,7 @@ import {
   saveProjectToDb,
   saveSnapshotToDb,
 } from '../engine/persistenceEngine';
-import { processUploadedOsFile } from '../engine/customOsEngine';
+import { processUploadedOsFile, sanitizeHostname } from '../engine/customOsEngine';
 import { validateNewCable } from '../engine/topologyEngine';
 
 interface HistorySnapshot {
@@ -124,7 +126,15 @@ interface NetworkStoreState {
   setOsManagerOpen: (open: boolean) => void;
   uploadOsImage: (
     file: File,
-    overrides?: { name?: string; version?: string; presetId?: string; banner?: string; notes?: string },
+    overrides?: {
+      name?: string;
+      version?: string;
+      presetId?: string;
+      banner?: string;
+      notes?: string;
+      librarySection?: DeviceLibrarySection;
+      deviceCategory?: DeviceCategory;
+    },
     fallbackDevice?: Device
   ) => Promise<CustomOsImageRecord | null>;
   deleteOsImage: (id: string) => Promise<void>;
@@ -138,6 +148,15 @@ interface NetworkStoreState {
     }
   ) => void;
   unmountCustomOsFromDevice: (deviceId: string) => void;
+  createDeviceFromOsImage: (
+    image: CustomOsImageRecord,
+    options?: {
+      hostname?: string;
+      category?: DeviceCategory;
+      position?: { x: number; y: number };
+      openImmediately?: boolean;
+    }
+  ) => Device;
   updatePreferences: (patch: Partial<UIPreferences>) => void;
   renameProject: (name: string) => void;
   renameSavedProject: (projectId: string, name: string) => Promise<void>;
@@ -1874,6 +1893,18 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
         linuxFs: mergedLinuxFs,
         linuxPackages: mergedPackages,
         defaultOsBackup: backup,
+        customHtml:
+          image.htmlContent
+            ? {
+                fileName: image.fileName,
+                title: image.name,
+                fileSize: image.fileSize,
+                checksum: image.checksum,
+                content: image.htmlContent,
+                uploadedAt: image.uploadedAt,
+                imageId: image.id,
+              }
+            : prevProfile.customHtml,
         customOs: {
           imageId: image.id,
           name: image.name,
@@ -1905,10 +1936,11 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
 
   unmountCustomOsFromDevice: (deviceId) => {
     const dev = get().project.devices.find((d) => d.id === deviceId);
-    if (!dev || !dev.osProfile?.customOs) return;
+    if (!dev || (!dev.osProfile?.customOs && !dev.osProfile?.customHtml)) return;
     const backup = dev.osProfile.defaultOsBackup;
     const nextProfile: DeviceOsProfile = { ...dev.osProfile };
     delete nextProfile.customOs;
+    delete nextProfile.customHtml;
     delete nextProfile.defaultOsBackup;
     if (backup) {
       nextProfile.osFamily = backup.osFamily;
@@ -1926,5 +1958,151 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
       severity: 'info',
     });
     get().pushToast(`Restored default OS on ${dev.hostname}`, 'info');
+  },
+
+  createDeviceFromOsImage: (image, options) => {
+    const st = get();
+    const existing = st.project.devices;
+    const baseHost = sanitizeHostname(options?.hostname || image.name);
+    let hostname = baseHost;
+    let suffix = 2;
+    while (existing.some((d) => d.hostname.toLowerCase() === hostname.toLowerCase())) {
+      hostname = `${baseHost.slice(0, 16)}-${suffix++}`;
+    }
+
+    const category: DeviceCategory =
+      options?.category ||
+      image.deviceCategory ||
+      (image.osFamily === 'windows_server'
+        ? 'Server'
+        : image.osFamily === 'windows' || image.osFamily === 'linux'
+        ? 'PC'
+        : image.cliPromptStyle === 'fortigate' || image.cliPromptStyle === 'sophos'
+        ? 'Firewall'
+        : image.cliPromptStyle === 'cisco' || image.cliPromptStyle === 'huawei' || image.cliPromptStyle === 'ruckus'
+        ? 'Switch'
+        : 'Server');
+
+    const count = existing.length;
+    const position = options?.position || {
+      x: 240 + (count % 5) * 210,
+      y: 180 + Math.floor(count / 5) * 140,
+    };
+
+    const id = `dev-custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const newDevice: Device = {
+      id,
+      templateId: image.kind === 'html' ? 'custom-html-device' : 'custom-os-device',
+      hostname,
+      displayName: image.name,
+      vendor: 'Generic',
+      model: image.kind === 'html' ? 'Custom HTML Device' : `Custom ${image.name}`.slice(0, 28),
+      category,
+      position,
+      powerState: 'on',
+      location: 'Custom Lab Rack',
+      rackPosition: null,
+      rackHeightU: 1,
+      powerDrawWatts: 25,
+      notes: `Created from uploaded file: ${image.fileName}`,
+      cliPromptStyle: image.cliPromptStyle,
+      firmwareVersion: `${image.name} ${image.version}`,
+      interfaces: [
+        {
+          id: `${id}-eth0`,
+          name: 'eth0',
+          type: 'ethernet',
+          mac: generateMac(`${id}-eth0`),
+          enabled: true,
+          vlanId: 10,
+          portMode: 'access',
+          speedMbps: 1000,
+          duplex: 'full',
+          description: 'Primary network interface',
+        },
+        {
+          id: `${id}-eth1`,
+          name: 'eth1',
+          type: 'ethernet',
+          mac: generateMac(`${id}-eth1`),
+          enabled: true,
+          vlanId: 10,
+          portMode: 'access',
+          speedMbps: 1000,
+          duplex: 'full',
+          description: 'Secondary network interface',
+        },
+      ],
+      services: [
+        { name: 'Web GUI', enabled: true, port: 80, protocol: 'TCP', description: 'Uploaded device web UI' },
+        { name: 'SSH', enabled: true, port: 22, protocol: 'TCP', description: 'Remote shell access' },
+      ],
+      routes: [],
+      firewallPolicies: [],
+      serialNumber: `HTML-${Date.now().toString(36).toUpperCase().slice(-6)}`,
+      uptimeSeconds: 1,
+      osProfile: {
+        osFamily: image.osFamily,
+        winFiles:
+          image.files && (image.osFamily === 'windows' || image.osFamily === 'windows_server')
+            ? { ...image.files }
+            : undefined,
+        linuxFs:
+          image.files && image.osFamily !== 'windows' && image.osFamily !== 'windows_server'
+            ? { ...image.files }
+            : undefined,
+        linuxPackages: image.packages ? [...image.packages] : undefined,
+        customHtml: image.htmlContent
+          ? {
+              fileName: image.fileName,
+              title: image.name,
+              fileSize: image.fileSize,
+              checksum: image.checksum,
+              content: image.htmlContent,
+              uploadedAt: image.uploadedAt,
+              imageId: image.id,
+            }
+          : undefined,
+        customOs: {
+          imageId: image.id,
+          name: image.name,
+          version: image.version,
+          fileName: image.fileName,
+          fileSize: image.fileSize,
+          checksum: image.checksum,
+          checksumPartial: image.checksumPartial,
+          kind: image.kind,
+          osFamily: image.osFamily,
+          cliPromptStyle: image.cliPromptStyle,
+          launchMode: image.launchMode,
+          banner: image.banner,
+          customCommands: image.customCommands,
+          bootedAt: new Date().toISOString(),
+        },
+      },
+    };
+
+    const past = [...st.past, cloneTopo(st.project.devices, st.project.cables)].slice(-30);
+    const devices = [...st.project.devices, newDevice];
+    const activeLab = computeLabUpdate(st.project, devices, st.project.cables);
+
+    set({
+      past,
+      future: [],
+      isDirty: true,
+      selectedDeviceId: newDevice.id,
+      project: { ...st.project, devices, activeLab, updatedAt: new Date().toISOString() },
+      ...(options?.openImmediately ? { activeOsDeviceId: newDevice.id } : {}),
+    });
+
+    get().logEvent({
+      protocol: 'SYSTEM',
+      category: 'Device',
+      sourceDeviceId: newDevice.id,
+      summary: `Added new device ${newDevice.hostname} from uploaded ${image.kind.toUpperCase()} "${image.fileName}".`,
+      severity: 'success',
+    });
+    get().pushToast(`Added new device: ${newDevice.hostname}`, 'success');
+    return newDevice;
   },
 }));

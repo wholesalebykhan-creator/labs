@@ -3,6 +3,8 @@ import type {
   CustomOsKind,
   CustomOsLaunchTarget,
   Device,
+  DeviceCategory,
+  DeviceLibrarySection,
   DeviceOsProfile,
   DeviceTemplate,
 } from '../types/network';
@@ -40,6 +42,8 @@ export const SUPPORTED_OS_EXTENSIONS = [
   '.bat',
   '.ps1',
   '.rsc',
+  '.html',
+  '.htm',
 ];
 
 export const OS_FILE_ACCEPT = SUPPORTED_OS_EXTENSIONS.join(',');
@@ -126,7 +130,108 @@ export const OS_RUNTIME_PRESETS: OsRuntimePreset[] = [
     launchMode: 'cli',
     description: 'Generic terminal shell connected to the central network engine',
   },
+  {
+    id: 'html',
+    label: 'Custom HTML UI / Web Device',
+    osFamily: 'embedded',
+    cliPromptStyle: 'generic',
+    launchMode: 'html',
+    description: 'Displays your uploaded HTML design inside a sandboxed device screen',
+  },
 ];
+
+export interface DeviceLibrarySectionMeta {
+  id: DeviceLibrarySection;
+  label: string;
+  description: string;
+  defaultCategory: DeviceCategory;
+  categories: DeviceCategory[];
+}
+
+export const DEVICE_LIBRARY_SECTIONS: DeviceLibrarySectionMeta[] = [
+  {
+    id: 'endpoints',
+    label: 'Endpoints',
+    description: 'PC, Laptop, IoT, Printer, Phone',
+    defaultCategory: 'PC',
+    categories: ['PC', 'Laptop', 'IoT', 'Printer', 'IP Phone', 'Smartphone', 'Tablet', 'Camera'],
+  },
+  {
+    id: 'servers',
+    label: 'Servers',
+    description: 'Web, App, DNS, AD, Linux/Windows Server',
+    defaultCategory: 'Server',
+    categories: ['Server'],
+  },
+  {
+    id: 'network',
+    label: 'Switch / Network',
+    description: 'Switch, Router, Wireless AP, Controller',
+    defaultCategory: 'Switch',
+    categories: ['Switch', 'Router', 'Wireless AP', 'Controller'],
+  },
+  {
+    id: 'security',
+    label: 'Security',
+    description: 'Firewall, Gateway, IDS/IPS',
+    defaultCategory: 'Firewall',
+    categories: ['Firewall'],
+  },
+  {
+    id: 'infra',
+    label: 'Infra',
+    description: 'NAS, Hypervisor, Load Balancer, NVR',
+    defaultCategory: 'NAS',
+    categories: ['NAS', 'Hypervisor', 'Load Balancer', 'NVR', 'UPS', 'SAN'],
+  },
+];
+
+export function inferLibrarySectionFromPreset(presetId: string): {
+  section: DeviceLibrarySection;
+  category: DeviceCategory;
+} {
+  switch (presetId) {
+    case 'windows':
+    case 'linux':
+      return { section: 'endpoints', category: 'PC' };
+    case 'windows_server':
+      return { section: 'servers', category: 'Server' };
+    case 'cisco':
+    case 'huawei':
+    case 'ruckus':
+      return { section: 'network', category: 'Switch' };
+    case 'fortigate':
+    case 'sophos':
+      return { section: 'security', category: 'Firewall' };
+    default:
+      return { section: 'servers', category: 'Server' };
+  }
+}
+
+export function buildTemplateFromOsImage(img: CustomOsImageRecord): DeviceTemplate {
+  const category: DeviceCategory =
+    img.deviceCategory ||
+    DEVICE_LIBRARY_SECTIONS.find((s) => s.id === img.librarySection)?.defaultCategory ||
+    'Server';
+  return {
+    templateId: `custom-os-${img.id}`,
+    vendor: 'Generic',
+    model: img.kind === 'html' ? 'Custom HTML UI' : img.fileName.slice(0, 26),
+    displayName: img.name,
+    category,
+    defaultHostnamePrefix: sanitizeHostname(img.name),
+    rackHeightU: 1,
+    powerDrawWatts: 25,
+    cliPromptStyle: img.cliPromptStyle,
+    firmwareVersion: `${img.name} ${img.version}`,
+    defaultInterfaces: [
+      { name: 'eth0', type: 'ethernet', speedMbps: 1000, portMode: 'access', vlanId: 10, description: 'Primary interface' },
+      { name: 'eth1', type: 'ethernet', speedMbps: 1000, portMode: 'access', vlanId: 10, description: 'Secondary interface' },
+    ],
+    defaultServices: ['Web GUI', 'SSH'],
+    description: `Custom uploaded ${img.kind.toUpperCase()} (${img.fileName})`,
+  };
+}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -148,9 +253,56 @@ export function isSupportedOsExtension(ext: string): boolean {
 
 export function classifyOsFileKind(ext: string): CustomOsKind {
   const lower = ext.toLowerCase();
+  if (lower === '.html' || lower === '.htm') return 'html';
   if (lower === '.json') return 'bundle';
   if (['.cfg', '.conf', '.txt', '.sh', '.bat', '.ps1', '.rsc'].includes(lower)) return 'config';
   return 'image';
+}
+
+export function extractHtmlTitle(rawHtml: string): string | null {
+  try {
+    if (typeof DOMParser !== 'undefined') {
+      const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+      const titleText = doc.querySelector('title')?.textContent?.trim();
+      if (titleText) return titleText.slice(0, 64);
+    }
+  } catch {
+    // fall back to regex
+  }
+  const m = rawHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  if (m && m[1]) {
+    return m[1].replace(/\s+/g, ' ').trim().slice(0, 64) || null;
+  }
+  return null;
+}
+
+export function sanitizeHostname(raw: string): string {
+  const cleaned = raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 20);
+  return cleaned || 'HTML-DEV';
+}
+
+/**
+ * Wraps user-uploaded HTML with a strict Content-Security-Policy meta tag
+ * so previews render safely inside a sandboxed iframe without network beacons
+ * or access to the host application origin.
+ */
+export function buildSafeHtmlSrcDoc(rawHtml: string, allowScripts: boolean): string {
+  const csp = allowScripts
+    ? "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:;"
+    : "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:;";
+  const metaTag = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
+  const baseTag = `<base target="_self">`;
+  if (/<head[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<head[^>]*>/i, (match) => `${match}\n${metaTag}\n${baseTag}`);
+  }
+  if (/<html[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<html[^>]*>/i, (match) => `${match}\n<head>${metaTag}${baseTag}</head>`);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${metaTag}${baseTag}</head><body>${rawHtml}</body></html>`;
 }
 
 export function detectPresetFromFilename(fileName: string, fallbackDevice?: Device): {
@@ -158,11 +310,14 @@ export function detectPresetFromFilename(fileName: string, fallbackDevice?: Devi
   suggestedName: string;
   suggestedVersion: string;
 } {
+  const ext = getFileExtension(fileName);
   const base = fileName.replace(/\.[^.]+$/, '');
   const lower = base.toLowerCase();
 
   let presetId = 'linux';
-  if (/win.*server|2016|2019|2022|2025|ws20/i.test(lower)) {
+  if (ext === '.html' || ext === '.htm') {
+    presetId = 'html';
+  } else if (/win.*server|2016|2019|2022|2025|ws20/i.test(lower)) {
     presetId = 'windows_server';
   } else if (/win(dows)?|w10|w11|win10|win11|win7|tiny10|tiny11/i.test(lower)) {
     presetId = 'windows';
@@ -272,7 +427,7 @@ const VALID_PROMPT_STYLES: Array<DeviceTemplate['cliPromptStyle']> = [
   'generic',
 ];
 
-const VALID_LAUNCH_MODES: CustomOsLaunchTarget[] = ['windows', 'linux', 'switch', 'browser', 'cli'];
+const VALID_LAUNCH_MODES: CustomOsLaunchTarget[] = ['windows', 'linux', 'switch', 'browser', 'cli', 'html'];
 
 function sanitizeStringMap(input: unknown, maxEntries = 60): Record<string, string> | undefined {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
@@ -315,6 +470,8 @@ export async function processUploadedOsFile(
     presetId?: string;
     banner?: string;
     notes?: string;
+    librarySection?: DeviceLibrarySection;
+    deviceCategory?: DeviceCategory;
   },
   fallbackDevice?: Device
 ): Promise<{ record: CustomOsImageRecord; blob?: Blob }> {
@@ -342,8 +499,29 @@ export async function processUploadedOsFile(
   let packages: string[] | undefined;
   let customCommands: Record<string, string[]> | undefined;
   let configText: string | undefined;
+  let htmlContent: string | undefined;
 
-  if (kind === 'bundle' && file.size <= MAX_TEXT_FILE_BYTES) {
+  if (kind === 'html') {
+    if (file.size > MAX_TEXT_FILE_BYTES) {
+      throw new Error('HTML file is too large (maximum 2 MB).');
+    }
+    htmlContent = await file.text();
+    const detectedTitle = extractHtmlTitle(htmlContent);
+    if (!overrides?.name?.trim() && detectedTitle) {
+      parsedName = detectedTitle;
+    }
+    if (!overrides?.presetId) {
+      osFamily = 'embedded';
+      cliPromptStyle = 'generic';
+      launchMode = 'html';
+    }
+    if (!overrides?.version?.trim()) {
+      parsedVersion = 'HTML 1.0';
+    }
+    if (!banner) {
+      banner = `Custom HTML Device UI: ${file.name}`;
+    }
+  } else if (kind === 'bundle' && file.size <= MAX_TEXT_FILE_BYTES) {
     const raw = await file.text();
     let json: BundlePayload;
     try {
@@ -411,12 +589,15 @@ export async function processUploadedOsFile(
     osFamily,
     cliPromptStyle,
     launchMode,
+    deviceCategory: overrides?.deviceCategory,
+    librarySection: overrides?.librarySection,
     banner,
     notes,
     files,
     packages,
     customCommands,
     configText,
+    htmlContent,
     uploadedAt: new Date().toISOString(),
   };
 

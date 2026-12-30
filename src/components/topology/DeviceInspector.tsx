@@ -45,6 +45,7 @@ import {
   OS_FILE_ACCEPT,
   OS_RUNTIME_PRESETS,
 } from '../../engine/customOsEngine';
+import { SelectDeviceSectionModal } from '../os/SelectDeviceSectionModal';
 
 type InspectorTab = 'general' | 'interfaces' | 'services' | 'routing' | 'tools' | 'connections' | 'os';
 
@@ -89,10 +90,12 @@ export function DeviceInspector() {
     uploadOsImage,
     mountCustomOsOnDevice,
     unmountCustomOsFromDevice,
+    createDeviceFromOsImage,
   } = useNetworkStore();
 
   const [tab, setTab] = useState<InspectorTab>('general');
   const [rackDraftU, setRackDraftU] = useState('15');
+  const [pendingHtmlFile, setPendingHtmlFile] = useState<File | null>(null);
 
   // Interface editing state
   const [editingIfId, setEditingIfId] = useState<string | null>(null);
@@ -383,7 +386,7 @@ export function DeviceInspector() {
             type="button"
             onClick={() => {
               const mode = getDeviceOsLaunchMode(device);
-              if (mode === 'windows' || mode === 'linux' || mode === 'switch') {
+              if (mode === 'windows' || mode === 'linux' || mode === 'switch' || mode === 'html') {
                 openOsDesktop(device.id);
               } else {
                 openDeviceInBrowser(device.id);
@@ -1192,7 +1195,7 @@ export function DeviceInspector() {
                       return;
                     }
                     const mode = getDeviceOsLaunchMode(device);
-                    if (mode === 'windows' || mode === 'linux' || mode === 'switch') {
+                    if (mode === 'windows' || mode === 'linux' || mode === 'switch' || mode === 'html') {
                       openOsDesktop(device.id);
                     } else {
                       openDeviceInBrowser(device.id);
@@ -1218,14 +1221,14 @@ export function DeviceInspector() {
 
             {/* Quick Upload */}
             <div className="p-3 rounded-md bg-[#0B1120] border border-dashed border-[#29374A] space-y-2">
-              <div className="text-[11.5px] font-medium text-[#E5E7EB]">Upload Custom OS for {device.hostname}</div>
+              <div className="text-[11.5px] font-medium text-[#E5E7EB]">Upload Custom OS / HTML for {device.hostname}</div>
               <p className="text-[10.5px] text-[#94A3B8] leading-snug">
-                Upload `.iso`, `.img`, `.bin`, `.out`, `.json` OS bundle, or `.cfg`/`.sh`/`.ps1` config. Binary images run in the selected simulated runtime.
+                Upload `.html` design, `.iso`/`.img`/`.bin` image, `.json` bundle, or `.cfg`/`.sh`/`.ps1` config.
               </p>
               <div className="flex flex-wrap gap-1.5">
                 <label className="flex-1 h-8 rounded bg-[#2585F5]/15 hover:bg-[#2585F5] border border-[#2585F5]/40 text-[#60A5FA] hover:text-white text-[11.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
                   <Upload className="w-3.5 h-3.5" />
-                  Upload &amp; Boot OS
+                  Upload &amp; Open
                   <input
                     type="file"
                     accept={OS_FILE_ACCEPT}
@@ -1235,8 +1238,30 @@ export function DeviceInspector() {
                       e.target.value = '';
                       if (!file) return;
                       void uploadOsImage(file, undefined, device).then((rec) => {
-                        if (rec) mountCustomOsOnDevice(device.id, rec);
+                        if (rec) {
+                          mountCustomOsOnDevice(device.id, rec);
+                          if (rec.kind === 'html') openOsDesktop(device.id);
+                        }
                       });
+                    }}
+                  />
+                </label>
+                <label className="h-8 px-2.5 rounded bg-[#22C55E]/15 hover:bg-[#22C55E] border border-[#22C55E]/40 text-[#4ADE80] hover:text-[#052E16] text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors">
+                  <Plus className="w-3.5 h-3.5" />
+                  HTML Device
+                  <input
+                    type="file"
+                    accept=".html,.htm"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      if (!/\.html?$/i.test(file.name)) {
+                        pushToast('Please select an .html or .htm file.', 'error');
+                        return;
+                      }
+                      setPendingHtmlFile(file);
                     }}
                   />
                 </label>
@@ -1305,6 +1330,29 @@ export function DeviceInspector() {
           </div>
         )}
       </div>
+
+      <SelectDeviceSectionModal
+        file={pendingHtmlFile}
+        onCancel={() => setPendingHtmlFile(null)}
+        onConfirm={(choice) => {
+          const fileToUpload = pendingHtmlFile;
+          setPendingHtmlFile(null);
+          if (!fileToUpload) return;
+          void uploadOsImage(fileToUpload, {
+            name: choice.name,
+            presetId: choice.presetId,
+            librarySection: choice.section,
+            deviceCategory: choice.category,
+          }).then((rec) => {
+            if (rec && choice.placeOnCanvasNow) {
+              createDeviceFromOsImage(rec, {
+                category: choice.category,
+                openImmediately: true,
+              });
+            }
+          });
+        }}
+      />
     </aside>
   );
 }

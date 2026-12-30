@@ -6,19 +6,22 @@ import {
   HardDrive,
   Info,
   Play,
+  Plus,
   RotateCcw,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import type { CustomOsImageRecord, Device } from '../../types/network';
+import type { CustomOsImageRecord, Device, DeviceCategory, DeviceLibrarySection } from '../../types/network';
 import { useNetworkStore } from '../../store/useNetworkStore';
 import {
   buildBootSequenceLines,
   detectPresetFromFilename,
+  DEVICE_LIBRARY_SECTIONS,
   downloadSampleOsBundle,
   formatBytes,
   getFileExtension,
+  inferLibrarySectionFromPreset,
   OS_FILE_ACCEPT,
   OS_RUNTIME_PRESETS,
   triggerBlobDownload,
@@ -106,6 +109,7 @@ export function OsImageManagerModal() {
     deleteOsImage,
     mountCustomOsOnDevice,
     unmountCustomOsFromDevice,
+    createDeviceFromOsImage,
     openOsDesktop,
     openCli,
     openDeviceInBrowser,
@@ -119,6 +123,9 @@ export function OsImageManagerModal() {
   const [draftVersion, setDraftVersion] = useState('');
   const [draftPresetId, setDraftPresetId] = useState('linux');
   const [draftBanner, setDraftBanner] = useState('');
+  const [addAsNewDevice, setAddAsNewDevice] = useState(false);
+  const [newDeviceSection, setNewDeviceSection] = useState<DeviceLibrarySection>('servers');
+  const [newDeviceCategory, setNewDeviceCategory] = useState<DeviceCategory>('Server');
   const [uploading, setUploading] = useState(false);
   const [targetDeviceId, setTargetDeviceId] = useState<string>('');
   const [bootState, setBootState] = useState<{ device: Device; image: CustomOsImageRecord } | null>(null);
@@ -135,12 +142,17 @@ export function OsImageManagerModal() {
 
   const handleFilePicked = (file: File | undefined | null) => {
     if (!file) return;
+    const ext = getFileExtension(file.name);
     const detected = detectPresetFromFilename(file.name, targetDevice || undefined);
+    const inferred = inferLibrarySectionFromPreset(detected.preset.id);
     setPendingFile(file);
     setDraftName(detected.suggestedName);
-    setDraftVersion(detected.suggestedVersion);
+    setDraftVersion(ext === '.html' || ext === '.htm' ? 'HTML 1.0' : detected.suggestedVersion);
     setDraftPresetId(detected.preset.id);
     setDraftBanner('');
+    setAddAsNewDevice(ext === '.html' || ext === '.htm');
+    setNewDeviceSection(inferred.section);
+    setNewDeviceCategory(inferred.category);
   };
 
   const handleUploadSubmit = async () => {
@@ -153,6 +165,8 @@ export function OsImageManagerModal() {
         version: draftVersion,
         presetId: draftPresetId,
         banner: draftBanner,
+        librarySection: newDeviceSection,
+        deviceCategory: newDeviceCategory,
       },
       targetDevice || undefined
     );
@@ -162,6 +176,13 @@ export function OsImageManagerModal() {
       setDraftName('');
       setDraftVersion('');
       setDraftBanner('');
+      if (addAsNewDevice) {
+        setOsManagerOpen(false);
+        createDeviceFromOsImage(saved, {
+          category: newDeviceCategory,
+          openImmediately: true,
+        });
+      }
     }
   };
 
@@ -259,7 +280,7 @@ export function OsImageManagerModal() {
           <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-[#2585F5]/10 border border-[#2585F5]/30 text-[11.5px] text-[#BFDBFE]">
             <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#60A5FA]" />
             <p className="leading-relaxed">
-              JSON OS bundles (`.json`) and config/script files (`.cfg`, `.conf`, `.sh`, `.ps1`, `.txt`) mount directly into the device filesystem and CLI. Raw disk/firmware images (`.iso`, `.img`, `.bin`, `.qcow2`, `.out`, `.swi`) are stored locally with SHA-256 verification and boot in your selected simulated OS runtime connected to the live network engine (raw x86/ARM binaries do not execute natively in the browser).
+              HTML files (`.html`, `.htm`) display your uploaded design inside a sandboxed preview and can be added straight as a new device. JSON OS bundles (`.json`) and configs mount files/commands directly. Raw disk/firmware images (`.iso`, `.img`, `.bin`, `.qcow2`, `.out`, `.swi`) are stored with SHA-256 verification and boot inside your selected simulated OS runtime.
             </p>
           </div>
 
@@ -326,10 +347,10 @@ export function OsImageManagerModal() {
                   <Upload className="w-5 h-5" />
                 </div>
                 <div className="text-[13px] font-medium text-[#E5E7EB]">
-                  Drop an OS image, firmware, config, or JSON bundle here
+                  Drop an HTML design, OS image, firmware, config, or JSON bundle here
                 </div>
                 <div className="text-[11px] text-[#94A3B8]">
-                  Supports .iso, .img, .bin, .qcow2, .vhd, .vhdx, .vmdk, .out, .swi, .tar.gz, .json, .cfg, .conf, .sh, .ps1
+                  Supports .html, .htm, .iso, .img, .bin, .qcow2, .vhd, .vhdx, .vmdk, .out, .swi, .tar.gz, .json, .cfg, .sh, .ps1
                 </div>
                 <button
                   type="button"
@@ -403,6 +424,58 @@ export function OsImageManagerModal() {
                   />
                 </label>
 
+                <div className="p-3 rounded-md bg-[#111827] border border-[#29374A] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-medium text-[#CBD5E1]">
+                      Device Library Section (where to add it):
+                    </span>
+                    <label className="flex items-center gap-2 text-[11.5px] text-[#E5E7EB] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={addAsNewDevice}
+                        onChange={(e) => setAddAsNewDevice(e.target.checked)}
+                        className="accent-[#2585F5] cursor-pointer"
+                      />
+                      Also add on topology canvas now
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DEVICE_LIBRARY_SECTIONS.map((sec) => (
+                      <button
+                        key={sec.id}
+                        type="button"
+                        onClick={() => {
+                          setNewDeviceSection(sec.id);
+                          if (!sec.categories.includes(newDeviceCategory)) {
+                            setNewDeviceCategory(sec.defaultCategory);
+                          }
+                        }}
+                        className={`h-7 px-2.5 rounded text-[11px] font-medium border cursor-pointer transition-colors ${
+                          newDeviceSection === sec.id
+                            ? 'bg-[#2585F5] border-[#2585F5] text-white'
+                            : 'bg-[#0B1120] border-[#29374A] text-[#94A3B8] hover:text-[#E5E7EB]'
+                        }`}
+                      >
+                        {sec.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[11px] text-[#94A3B8]">Device Type / Icon:</span>
+                    <select
+                      value={newDeviceCategory}
+                      onChange={(e) => setNewDeviceCategory(e.target.value as DeviceCategory)}
+                      className="h-7 px-2 rounded bg-[#0B1120] border border-[#29374A] text-[11.5px] text-[#E5E7EB] outline-none"
+                    >
+                      {(DEVICE_LIBRARY_SECTIONS.find((s) => s.id === newDeviceSection)?.categories || ['Server']).map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between pt-1">
                   <span className="text-[11px] text-[#94A3B8]">
                     {pendingFile.size > 200 * 1024 * 1024
@@ -416,7 +489,11 @@ export function OsImageManagerModal() {
                     className="h-8 px-4 rounded-md bg-[#22C55E] hover:bg-[#16A34A] disabled:opacity-50 text-[#052E16] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    {uploading ? 'Hashing & Saving...' : 'Save to OS Library'}
+                    {uploading
+                      ? 'Hashing & Saving...'
+                      : addAsNewDevice
+                      ? 'Upload & Add New Device'
+                      : 'Save to OS Library'}
                   </button>
                 </div>
               </div>
@@ -484,6 +561,18 @@ export function OsImageManagerModal() {
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOsManagerOpen(false);
+                            createDeviceFromOsImage(img, { openImmediately: true });
+                          }}
+                          title="Add as a brand-new device on topology and open it"
+                          className="h-8 px-2.5 rounded bg-[#22C55E]/15 hover:bg-[#22C55E] border border-[#22C55E]/40 text-[#4ADE80] hover:text-[#052E16] text-[11.5px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          New Device
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleMountAndBoot(img)}

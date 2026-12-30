@@ -1,0 +1,6 @@
+{
+  "name": "Corporate Network Lab Simulator",
+  "description": "Enterprise dark-mode corporate network topology designer, Layer 1-3 simulation engine, CLI terminal, 42U rack planner, and interactive lab trainer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
